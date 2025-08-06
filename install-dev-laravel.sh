@@ -108,6 +108,7 @@ cd /home/$USER_NAME/Projetos/PHP
 composer create-project laravel/laravel $PROJECT_NAME
 
 sudo chown -R $USER_NAME:www-data $PROJECT_DIR
+sudo chmod -R 755 /home/$USER_NAME
 sudo chmod -R 755 $PROJECT_DIR
 sudo chmod -R 775 $PROJECT_DIR/storage $PROJECT_DIR/bootstrap/cache
 
@@ -116,17 +117,23 @@ server {
     listen 80;
     server_name $DOMAIN;
     root $PROJECT_DIR/public;
-    index index.php;
+    index index.html index.htm index.php;
+
+    charset utf-8;
 
     location / {
-        try_files \$\$uri \$\$uri/ /index.php?\$\$query_string;
+        try_files \$uri \$uri/ /index.php?\$query_string;
     }
 
     location ~ \\.php$ {
         include snippets/fastcgi-php.conf;
         fastcgi_pass unix:/run/php/$PHP_VERSION.sock;
-        fastcgi_param SCRIPT_FILENAME \$\$document_root\$\$fastcgi_script_name;
+        fastcgi_index index.php;
+        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
+    }
+    location ~ /\\.(?!well-known).* {
+        deny all;
     }
 }
 EOFF
