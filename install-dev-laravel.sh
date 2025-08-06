@@ -5,7 +5,8 @@
 # GitHub: github.com/seu-usuario/laravel-dev-box
 # =============================================
 
-set -eo pipefail
+exec > >(tee -a "$HOME/logs/install_laravel.log") 2>&1
+set -euo pipefail
 
 echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box"
 echo "Este script instalará:"
@@ -223,7 +224,7 @@ foreach (scandir($projectsDir) as $item) {
 EOF
 
 # Dashboard Nginx
-cat > "/etc/nginx/sites-available/_dashboard" << EOF
+sudo tee "/etc/nginx/sites-available/_dashboard" << EOF
 server {
     listen 80;
     server_name projetos.test;
@@ -235,28 +236,39 @@ server {
     }
 }
 EOF
-ln -sf "/etc/nginx/sites-available/_dashboard" "/etc/nginx/sites-enabled/"
-echo "127.0.0.1   projetos.test" | sudo tee -a /etc/hosts
+sudo ln -sf "/etc/nginx/sites-available/_dashboard" "/etc/nginx/sites-enabled/"
+# Verifica se a linha já existe antes de adicionar
+if ! grep -q "projetos.test" /etc/hosts; then
+    echo "127.0.0.1   projetos.test" | sudo tee -a /etc/hosts > /dev/null
+    echo "✅ projetos.test adicionado ao /etc/hosts"
+else
+    echo "ℹ️  projetos.test já está no /etc/hosts"
+fi
 
-# mkcert
-curl -sS https://raw.githubusercontent.com/FiloSottile/mkcert/master/certinstall.sh | bash
+# Baixar e instalar mkcert manualmente
+wget -qO mkcert https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-linux-amd64
+sudo chmod +x mkcert
+sudo mv mkcert /usr/local/bin/
 mkcert -install
 
 # Mailpit
-curl -fsSL https://mailpit.io/install.sh | bash
-sudo mv mailpit /usr/local/bin/
-cat > "/etc/systemd/system/mailpit.service" << 'EOF'
+echo "🔧 Instalando Mailpit..."
+sudo sh < <(curl -sL https://raw.githubusercontent.com/axllent/mailpit/develop/install.sh)
+
+echo "🔧 Configurando serviço Mailpit..."
+sudo tee "/etc/systemd/system/mailpit.service" > /dev/null << EOF
 [Unit]
 Description=Mailpit
 After=network.target
 [Service]
 Type=simple
 User=$USER_NAME
-ExecStart=/usr/local/bin/mailpit --http-port 8025
+ExecStart=/usr/local/bin/mailpit -l :8025 --smtp-port 1025
 Restart=always
 [Install]
 WantedBy=multi-user.target
 EOF
+
 sudo systemctl enable mailpit
 sudo systemctl start mailpit
 
