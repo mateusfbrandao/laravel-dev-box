@@ -107,11 +107,11 @@ echo "🚀 Criando $PROJECT_NAME..."
 cd /home/$USER_NAME/Projetos/PHP
 composer create-project laravel/laravel $PROJECT_NAME
 
-chown -R $USER_NAME:www-data $PROJECT_DIR
-chmod -R 755 $PROJECT_DIR
-chmod -R 775 $PROJECT_DIR/storage $PROJECT_DIR/bootstrap/cache
+sudo chown -R $USER_NAME:www-data $PROJECT_DIR
+sudo chmod -R 755 $PROJECT_DIR
+sudo chmod -R 775 $PROJECT_DIR/storage $PROJECT_DIR/bootstrap/cache
 
-cat > $NGINX_CONF << EOFF
+sudo tee $NGINX_CONF << EOFF
 server {
     listen 80;
     server_name $DOMAIN;
@@ -131,7 +131,7 @@ server {
 }
 EOFF
 
-ln -sf $NGINX_CONF /etc/nginx/sites-enabled/
+sudo ln -sf $NGINX_CONF /etc/nginx/sites-enabled/
 grep -q "$DOMAIN" /etc/hosts || echo "127.0.0.1   $DOMAIN" | sudo tee -a /etc/hosts
 sudo nginx -t && sudo systemctl reload nginx
 cd $PROJECT_DIR && php artisan key:generate
