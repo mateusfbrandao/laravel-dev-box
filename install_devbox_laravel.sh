@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 2.8 (Adicionado suporte opcional para NodeJS)
+# Versão: 2.9 (Fallback para apt e robustez aprimorada)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -21,11 +21,13 @@ NON_INTERACTIVE=false
 INSTALL_REDIS=false
 INSTALL_NODEJS=false
 PHP_VERSIONS_TO_INSTALL=()
+PKG_MANAGER="apt" # Padrão para apt
 
 # --- Funções de Log ---
 info() { echo -e "${YELLOW}➜ $1${NC}"; }
 success() { echo -e "${GREEN}✔ $1${NC}"; }
 error() { echo -e "${RED}✖ $1${NC}"; exit 1; }
+warning() { echo -e "${RED}⚠️  $1${NC}"; }
 
 # --- Funções do Script ---
 
@@ -72,7 +74,7 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v2.8"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v2.9"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
@@ -155,17 +157,27 @@ setup_variables() {
 
 # Prepara o sistema
 initial_system_setup() {
-    info "Instalando Nala..."
-    apt-get update > /dev/null
-    apt-get install -y nala > /dev/null
-    success "Nala instalado."
+    info "Atualizando lista de pacotes..."
+    apt update > /dev/null
 
-    info "Atualizando pacotes do sistema..."
-    nala update && nala upgrade -y
+    info "Tentando instalar o Nala para uma melhor experiência..."
+    apt install -y nala > /dev/null
+    
+    info "Verificando o gerenciador de pacotes..."
+    if command -v nala >/dev/null 2>&1; then
+        PKG_MANAGER="nala"
+        success "Usando Nala para uma experiência aprimorada."
+    else
+        PKG_MANAGER="apt"
+        warning "Nala não pôde ser instalado ou não foi encontrado. Usando apt como padrão."
+    fi
+
+    info "Atualizando pacotes do sistema com $PKG_MANAGER..."
+    $PKG_MANAGER upgrade -y
     success "Sistema atualizado."
 
     info "Adicionando o repositório PPA para o PHP (ppa:ondrej/php)..."
-    nala install -y software-properties-common
+    $PKG_MANAGER install -y software-properties-common
     add-apt-repository -y ppa:ondrej/php > /dev/null
     success "Repositório PPA do PHP adicionado."
     
@@ -175,7 +187,7 @@ initial_system_setup() {
         success "Repositório do NodeSource adicionado."
     fi
     
-    nala update
+    $PKG_MANAGER update
 
     info "Criando diretórios de trabalho..."
     sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR/PHP" "$SCRIPTS_DIR" "$BACKUP_DIR" "$LOG_DIR"
@@ -218,8 +230,8 @@ install_packages() {
     done
 
     if [ ${#packages_to_install[@]} -gt 0 ]; then
-        info "Instalando dependências faltantes..."
-        nala install -y "${packages_to_install[@]}"
+        info "Instalando dependências faltantes com $PKG_MANAGER..."
+        $PKG_MANAGER install -y "${packages_to_install[@]}"
         success "Dependências necessárias instaladas."
     else
         success "Todas as dependências principais já estão instaladas."
@@ -335,7 +347,7 @@ install_additional_tools() {
         info "Instalando pgAdmin4 para PostgreSQL..."
         curl -fsS https://www.pgadmin.org/static/packages_pgadmin_org.pub | gpg --dearmor -o /usr/share/keyrings/packages-pgadmin-org.gpg
         sh -c 'echo "deb [signed-by=/usr/share/keyrings/packages-pgadmin-org.gpg] https://ftp.postgresql.org/pub/pgadmin/pgadmin4/apt/$(lsb_release -cs) pgadmin4 main" > /etc/apt/sources.list.d/pgadmin4.list'
-        nala update; nala install -y pgadmin4-web; configure_pgadmin
+        $PKG_MANAGER update; $PKG_MANAGER install -y pgadmin4-web; configure_pgadmin
     else
         info "Instalando phpMyAdmin para $DB_NAME..."
         wget -qO phpmyadmin.zip https://files.phpmyadmin.net/phpMyAdmin/5.2.1/phpMyAdmin-5.2.1-all-languages.zip
