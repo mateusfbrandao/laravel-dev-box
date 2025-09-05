@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 3.9 (Corrige permissões do socket PHP-FPM para evitar erro 502)
+# Versão: 4.0 (Adiciona utilizador ao grupo www-data para corrigir permissões)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -73,7 +73,7 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v3.9"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v4.0"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
@@ -259,6 +259,14 @@ configure_php_fpm() {
     done
     success "Permissões do PHP-FPM configuradas."
 }
+
+# Adiciona o utilizador ao grupo do servidor web para evitar problemas de permissão de ficheiros
+configure_user_permissions() {
+    info "Adicionando utilizador '$USER_NAME' ao grupo 'www-data'..."
+    usermod -aG www-data "$USER_NAME"
+    success "Utilizador adicionado ao grupo 'www-data'."
+}
+
 
 # Configura o banco de dados
 configure_database() {
@@ -461,6 +469,8 @@ finalize_installation() {
     echo "========================================================================"
     success "🎉 AMBIENTE LARAVEL DEV BOX COMPLETO E PRONTO PARA USO!"
     echo "========================================================================"
+    warning "IMPORTANTE: É necessário REINICIAR ou fazer LOGOUT/LOGIN para que as alterações de grupo do utilizador tenham efeito."
+    echo ""
     info "Para começar, abra um NOVO terminal ou execute: source $RC_FILE"
     echo ""
     info "📌 URLs Úteis:"
@@ -505,6 +515,7 @@ main() {
     initial_system_setup
     install_packages
     configure_php_fpm
+    configure_user_permissions
     configure_database
     install_helper_scripts
     configure_shell
