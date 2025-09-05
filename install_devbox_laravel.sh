@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 3.8 (Verifica a existência de repositórios antes de adicioná-los)
+# Versão: 3.9 (Corrige permissões do socket PHP-FPM para evitar erro 502)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -73,7 +73,7 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v3.8"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v3.9"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
@@ -246,6 +246,18 @@ install_packages() {
     else
         success "Todas as dependências principais já estão instaladas."
     fi
+}
+
+# Configura o PHP-FPM
+configure_php_fpm() {
+    info "Configurando permissões do socket PHP-FPM..."
+    for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do
+        # Garante que o Nginx pode comunicar com o PHP-FPM
+        sed -i 's/;listen.owner = www-data/listen.owner = www-data/g' /etc/php/"$version"/fpm/pool.d/www.conf
+        sed -i 's/;listen.group = www-data/listen.group = www-data/g' /etc/php/"$version"/fpm/pool.d/www.conf
+        sed -i 's/;listen.mode = 0660/listen.mode = 0660/g' /etc/php/"$version"/fpm/pool.d/www.conf
+    done
+    success "Permissões do PHP-FPM configuradas."
 }
 
 # Configura o banco de dados
@@ -492,6 +504,7 @@ main() {
     setup_variables
     initial_system_setup
     install_packages
+    configure_php_fpm
     configure_database
     install_helper_scripts
     configure_shell
