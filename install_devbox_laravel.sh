@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 2.9 (Fallback para apt e robustez aprimorada)
+# Versão: 3.8 (Verifica a existência de repositórios antes de adicioná-los)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -21,7 +21,6 @@ NON_INTERACTIVE=false
 INSTALL_REDIS=false
 INSTALL_NODEJS=false
 PHP_VERSIONS_TO_INSTALL=()
-PKG_MANAGER="apt" # Padrão para apt
 
 # --- Funções de Log ---
 info() { echo -e "${YELLOW}➜ $1${NC}"; }
@@ -74,7 +73,7 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v2.9"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v3.8"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
@@ -158,36 +157,46 @@ setup_variables() {
 # Prepara o sistema
 initial_system_setup() {
     info "Atualizando lista de pacotes..."
-    apt update > /dev/null
+    apt-get update > /dev/null
 
-    info "Tentando instalar o Nala para uma melhor experiência..."
-    apt install -y nala > /dev/null
-    
-    info "Verificando o gerenciador de pacotes..."
-    if command -v nala >/dev/null 2>&1; then
-        PKG_MANAGER="nala"
-        success "Usando Nala para uma experiência aprimorada."
-    else
-        PKG_MANAGER="apt"
-        warning "Nala não pôde ser instalado ou não foi encontrado. Usando apt como padrão."
-    fi
-
-    info "Atualizando pacotes do sistema com $PKG_MANAGER..."
-    $PKG_MANAGER upgrade -y
+    info "Atualizando pacotes do sistema..."
+    apt-get upgrade -y
     success "Sistema atualizado."
 
-    info "Adicionando o repositório PPA para o PHP (ppa:ondrej/php)..."
-    $PKG_MANAGER install -y software-properties-common
-    add-apt-repository -y ppa:ondrej/php > /dev/null
-    success "Repositório PPA do PHP adicionado."
-    
-    if [ "$INSTALL_NODEJS" = true ]; then
-        info "Adicionando o repositório do NodeSource para NodeJS 20.x (LTS)..."
-        curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - > /dev/null
-        success "Repositório do NodeSource adicionado."
+    info "Verificando dependências para repositórios PPA..."
+    if ! dpkg-query -W -f='${Status}' software-properties-common 2>/dev/null | grep -q "ok installed"; then
+        info "Instalando software-properties-common..."
+        apt-get install -y software-properties-common
+        success "software-properties-common instalado."
+    else
+        success "software-properties-common já está instalado."
+    fi
+
+    # Adiciona o PPA do PHP se não existir
+    if ! grep -q -R "^deb .*ondrej/php" /etc/apt/sources.list.d/ 2>/dev/null; then
+        info "Adicionando o repositório PPA para o PHP (ppa:ondrej/php)..."
+        add-apt-repository -y ppa:ondrej/php > /dev/null
+        success "Repositório PPA do PHP adicionado."
+    else
+        success "Repositório PPA do PHP (ppa:ondrej/php) já existe."
     fi
     
-    $PKG_MANAGER update
+    # Adiciona o repositório do Node.js se o utilizador optou por isso e se não existir
+    if [ "$INSTALL_NODEJS" = true ]; then
+        if [ ! -f /etc/apt/sources.list.d/nodesource.list ]; then
+            info "Adicionando o repositório do NodeSource para NodeJS 20.x (LTS)..."
+            # Garante que o curl está instalado para esta etapa
+            if ! dpkg-query -W -f='${Status}' curl 2>/dev/null | grep -q "ok installed"; then
+                apt-get install -y curl
+            fi
+            curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - > /dev/null
+            success "Repositório do NodeSource adicionado."
+        else
+            success "Repositório do NodeSource para NodeJS já existe."
+        fi
+    fi
+    
+    apt-get update
 
     info "Criando diretórios de trabalho..."
     sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR/PHP" "$SCRIPTS_DIR" "$BACKUP_DIR" "$LOG_DIR"
@@ -223,6 +232,7 @@ install_packages() {
     if [ "$DB_CHOICE" = "3" ]; then PACKAGES+=("apache2"); fi
 
     packages_to_install=()
+    # Verifica cada pacote da lista (incluindo o servidor de BD) e só adiciona para instalação se não estiver presente.
     for pkg in "${PACKAGES[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
             packages_to_install+=("$pkg")
@@ -230,8 +240,8 @@ install_packages() {
     done
 
     if [ ${#packages_to_install[@]} -gt 0 ]; then
-        info "Instalando dependências faltantes com $PKG_MANAGER..."
-        $PKG_MANAGER install -y "${packages_to_install[@]}"
+        info "Instalando dependências faltantes com apt-get..."
+        apt-get install -y "${packages_to_install[@]}"
         success "Dependências necessárias instaladas."
     else
         success "Todas as dependências principais já estão instaladas."
@@ -244,10 +254,13 @@ configure_database() {
     if [ "$DB_CHOICE" = "3" ]; then
         sudo -u postgres psql -c "ALTER USER postgres WITH PASSWORD '$DB_ROOT_PASS';"
     else
-        mysql -e "ALTER USER 'root'@'localhost' IDENTIFIED BY '${DB_ROOT_PASS}';"
-        mysql -e "DELETE FROM mysql.user WHERE User='';"
-        mysql -e "DROP DATABASE IF EXISTS test;"
-        mysql -e "FLUSH PRIVILEGES;"
+        # Executa todos os comandos de configuração de uma só vez para evitar problemas de autenticação
+        sudo mysql --user=root <<_EOF_
+ALTER USER 'root'@'localhost' IDENTIFIED BY '${DB_ROOT_PASS}';
+DELETE FROM mysql.user WHERE User='';
+DROP DATABASE IF EXISTS test;
+FLUSH PRIVILEGES;
+_EOF_
     fi
     success "$DB_NAME configurado e protegido."
 }
@@ -347,14 +360,17 @@ install_additional_tools() {
         info "Instalando pgAdmin4 para PostgreSQL..."
         curl -fsS https://www.pgadmin.org/static/packages_pgadmin_org.pub | gpg --dearmor -o /usr/share/keyrings/packages-pgadmin-org.gpg
         sh -c 'echo "deb [signed-by=/usr/share/keyrings/packages-pgadmin-org.gpg] https://ftp.postgresql.org/pub/pgadmin/pgadmin4/apt/$(lsb_release -cs) pgadmin4 main" > /etc/apt/sources.list.d/pgadmin4.list'
-        $PKG_MANAGER update; $PKG_MANAGER install -y pgadmin4-web; configure_pgadmin
+        apt-get update; apt-get install -y pgadmin4-web; configure_pgadmin
     else
         info "Instalando phpMyAdmin para $DB_NAME..."
+        # Limpa instalações anteriores para garantir que o processo seja idempotente
+        rm -f phpmyadmin.zip
+        rm -rf /usr/share/phpmyadmin /usr/share/phpMyAdmin-*-all-languages
         wget -qO phpmyadmin.zip https://files.phpmyadmin.net/phpMyAdmin/5.2.1/phpMyAdmin-5.2.1-all-languages.zip
         unzip -q phpmyadmin.zip -d /usr/share; mv /usr/share/phpMyAdmin-5.2.1-all-languages /usr/share/phpmyadmin; rm phpmyadmin.zip
         BLOWFISH_SECRET=$(openssl rand -base64 32)
-        sudo -u "$USER_NAME" cp /usr/share/phpmyadmin/config.sample.inc.php /usr/share/phpmyadmin/config.inc.php
-        sed -i "s/\['blowfish_secret'\] = ''/\['blowfish_secret'\] = '$BLOWFISH_SECRET'/" /usr/share/phpmyadmin/config.inc.php
+        cp /usr/share/phpmyadmin/config.sample.inc.php /usr/share/phpmyadmin/config.inc.php
+        sed -i "s#\['blowfish_secret'\] = ''#\['blowfish_secret'\] = '$BLOWFISH_SECRET'#" /usr/share/phpmyadmin/config.inc.php
         chown -R www-data:www-data /usr/share/phpmyadmin
         tee "/etc/nginx/sites-available/phpmyadmin" > /dev/null << EOF
 server { listen 80; server_name pma.test; root /usr/share/phpmyadmin; index index.php;

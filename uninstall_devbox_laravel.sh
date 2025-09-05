@@ -128,7 +128,7 @@ remove_data_dirs() {
 # --- Função Principal (Main) ---
 main() {
     if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root."; fi
-    
+
     confirm_uninstallation
     remove_nginx_sites
     remove_cronjob
@@ -136,7 +136,7 @@ main() {
     clean_shell_config
     remove_repositories
     remove_packages
-    remove_data_dirs
+    #remove_data_dirs
 
     echo
     success "✅ Ambiente Laravel Dev Box desinstalado com sucesso."
