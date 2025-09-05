@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 2.6 (Opção para Redis e melhorias)
+# Versão: 2.8 (Adicionado suporte opcional para NodeJS)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -19,6 +19,7 @@ RED='\033[0;31m'
 NC='\033[0m'
 NON_INTERACTIVE=false
 INSTALL_REDIS=false
+INSTALL_NODEJS=false
 PHP_VERSIONS_TO_INSTALL=()
 
 # --- Funções de Log ---
@@ -38,6 +39,7 @@ show_help() {
     echo "  --db=<nome>        Define o banco de dados (mariadb, mysql, postgres)."
     echo "  --password=<senha> Define a senha para o usuário root/postgres."
     echo "  --redis            Instala o Redis Server e a extensão PHP."
+    echo "  --node             Instala o NodeJS (versão LTS) via NodeSource."
     echo "  --help             Mostra esta mensagem de ajuda."
     exit 0
 }
@@ -61,6 +63,7 @@ parse_arguments() {
                 ;;
             --password=*) DB_ROOT_PASS="${arg#*=}" ;;
             --redis) INSTALL_REDIS=true ;;
+            --node) INSTALL_NODEJS=true ;;
             -y|--yes) NON_INTERACTIVE=true ;;
         esac
     done
@@ -69,10 +72,11 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v2.6"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v2.8"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
+    echo "  - NodeJS (LTS) para compilação de assets (Opcional)"
     echo "  - MariaDB, MySQL ou PostgreSQL"
     echo "  - Redis (Opcional)"
     echo "  - Ferramentas: laravel-new, laravel-remove, laravel-list, laravel-php-switch"
@@ -121,12 +125,18 @@ get_user_preferences() {
     if [[ $REPLY =~ ^[Ss]$ ]]; then
         INSTALL_REDIS=true
     fi
+
+    read -p "Deseja instalar o NodeJS (LTS) para compilação de assets? (s/N): " -n 1 -r
+    echo
+    if [[ $REPLY =~ ^[Ss]$ ]]; then
+        INSTALL_NODEJS=true
+    fi
 }
 
 # Define variáveis de configuração
 setup_variables() {
-    USER_NAME=$(logname)
-    USER_HOME="/home/$USER_NAME"
+    USER_NAME=${SUDO_USER:-$(whoami)}
+    USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
     PROJECTS_DIR="$USER_HOME/Projetos"
     SCRIPTS_DIR="$USER_HOME/.local/bin"
     BACKUP_DIR="$PROJECTS_DIR/Backups/DB"
@@ -157,9 +167,16 @@ initial_system_setup() {
     info "Adicionando o repositório PPA para o PHP (ppa:ondrej/php)..."
     nala install -y software-properties-common
     add-apt-repository -y ppa:ondrej/php > /dev/null
-    nala update
     success "Repositório PPA do PHP adicionado."
     
+    if [ "$INSTALL_NODEJS" = true ]; then
+        info "Adicionando o repositório do NodeSource para NodeJS 20.x (LTS)..."
+        curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - > /dev/null
+        success "Repositório do NodeSource adicionado."
+    fi
+    
+    nala update
+
     info "Criando diretórios de trabalho..."
     sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR/PHP" "$SCRIPTS_DIR" "$BACKUP_DIR" "$LOG_DIR"
     success "Diretórios criados."
@@ -173,6 +190,10 @@ install_packages() {
 
     if [ "$INSTALL_REDIS" = true ]; then
         PACKAGES+=("redis-server")
+    fi
+
+    if [ "$INSTALL_NODEJS" = true ]; then
+        PACKAGES+=("nodejs" "build-essential")
     fi
 
     # Adiciona pacotes para todas as versões do PHP
@@ -225,12 +246,13 @@ install_helper_scripts() {
     # Script laravel-new
     sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/laravel-new" > /dev/null << EOF
 #!/bin/bash
-PROJECT_NAME=\$1; USER_NAME=\$(whoami)
-PROJECT_DIR="/home/\$USER_NAME/Projetos/PHP/\$PROJECT_NAME"; DOMAIN="\$PROJECT_NAME.test"
-NGINX_CONF="/etc/nginx/sites-available/\$PROJECT_NAME"; PHP_FPM_SOCK_PATH="/run/php/php${PHP_VERSION}-fpm.sock"
+PROJECT_NAME=\$1; USER_NAME=\$(whoami); USER_HOME=\$(getent passwd "\$USER_NAME" | cut -d: -f6)
+PROJECT_DIR="\$USER_HOME/Projetos/PHP/\$PROJECT_NAME"; DOMAIN="\$PROJECT_NAME.test"
+NGINX_CONF="/etc/nginx/sites-available/\$PROJECT_NAME"; PHP_FPM_SOCK_PATH="/run/php/php\$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;'\
+)-fpm.sock"
 if [ -z "\$PROJECT_NAME" ]; then echo "❌ Uso: laravel-new <nome>"; exit 1; fi
 if [ -d "\$PROJECT_DIR" ]; then echo "❌ O projeto '\$PROJECT_NAME' já existe."; exit 1; fi
-echo "🚀 Criando projeto \$PROJECT_NAME..."; cd "/home/\$USER_NAME/Projetos/PHP"
+echo "🚀 Criando projeto \$PROJECT_NAME..."; cd "\$USER_HOME/Projetos/PHP"
 composer create-project laravel/laravel \$PROJECT_NAME --quiet
 sudo chown -R \$USER_NAME:www-data \$PROJECT_DIR
 sudo chmod -R 775 \$PROJECT_DIR/storage \$PROJECT_DIR/bootstrap/cache
@@ -249,8 +271,9 @@ EOF
     # Script laravel-remove
     sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/laravel-remove" > /dev/null << 'EOF'
 #!/bin/bash
-PROJECT_NAME=$1; if [ -z "$PROJECT_NAME" ]; then echo "❌ Uso: laravel-remove <nome>"; exit 1; fi
-PROJECT_DIR="/home/$(whoami)/Projetos/PHP/$PROJECT_NAME"; DOMAIN="$PROJECT_NAME.test"
+PROJECT_NAME=$1; USER_NAME=$(whoami); USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+if [ -z "$PROJECT_NAME" ]; then echo "❌ Uso: laravel-remove <nome>"; exit 1; fi
+PROJECT_DIR="$USER_HOME/Projetos/PHP/$PROJECT_NAME"; DOMAIN="$PROJECT_NAME.test"
 echo "🔥 Removendo o projeto: $PROJECT_NAME..."; sudo rm -f "/etc/nginx/sites-enabled/$PROJECT_NAME"
 sudo rm -f "/etc/nginx/sites-available/$PROJECT_NAME"; sudo sed -i "/$DOMAIN/d" /etc/hosts
 sudo nginx -t && sudo systemctl reload nginx; echo "✅ Configurações de Nginx e hosts removidas."
@@ -260,7 +283,8 @@ EOF
     # Script laravel-list
     sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/laravel-list" > /dev/null << 'EOF'
 #!/bin/bash
-PROJECTS_DIR="/home/$(whoami)/Projetos/PHP"
+USER_NAME=$(whoami); USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+PROJECTS_DIR="$USER_HOME/Projetos/PHP"
 echo "📁 Projetos Laravel em '$PROJECTS_DIR':"
 for dir in "$PROJECTS_DIR"/*/; do
     if [ -f "${dir}artisan" ]; then echo "✅ $(basename "$dir") → https://$(basename "$dir").test"; fi
@@ -277,7 +301,7 @@ fi
 echo "🔄 Alternando para PHP $NEW_VERSION...";
 sudo update-alternatives --set php /usr/bin/php${NEW_VERSION}
 echo "🔧 Atualizando configurações do Nginx...";
-sudo sed -i "s/php[0-9]\\.[0-9]-fpm\\.sock/php\${NEW_VERSION}-fpm.sock/g" /etc/nginx/sites-available/*
+sudo find /etc/nginx/sites-available/ -type f -exec sed -i "s/php[0-9]\\.[0-9]-fpm\\.sock/php\${NEW_VERSION}-fpm.sock/g" {} +
 echo "🔄 Reiniciando serviços...";
 sudo ls /lib/systemd/system/php*-fpm.service | xargs -n 1 basename | sed 's/ph\p//' | sed 's/-fpm\.service//' | xargs -I {} sudo systemctl stop php{}-fpm.service
 sudo systemctl start php${NEW_VERSION}-fpm.service; sudo systemctl reload nginx
@@ -292,7 +316,7 @@ configure_shell() {
     RC_FILE="$USER_HOME/.bashrc"
     if [[ "$(getent passwd "$USER_NAME" | cut -d: -f7)" == *"zsh"* ]]; then RC_FILE="$USER_HOME/.zshrc"; fi
     info "Configurando PATH para o shell (em $RC_FILE)..."
-    grep -q 'Laravel Dev Box PATH' "$RC_FILE" || printf '\n# Laravel Dev Box PATH\nexport PATH="$HOME/.local/bin:$PATH"\n' | sudo -u "$USER_NAME" tee -a "$RC_FILE" > /dev/null
+    grep -q 'Laravel Dev Box PATH' "$RC_FILE" || printf '\n# Laravel Dev Box PATH\nexport PATH="%s/.local/bin:%s"\n' "$USER_HOME" "$PATH" | sudo -u "$USER_NAME" tee -a "$RC_FILE" > /dev/null
     success "Configurações de shell adicionadas."
 }
 
@@ -330,10 +354,11 @@ EOF
     fi
 
     info "Instalando Dashboard, mkcert e Mailpit..."
+    sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR/PHP/_dashboard/public"
     sudo -u "$USER_NAME" tee "$PROJECTS_DIR/PHP/_dashboard/public/index.php" > /dev/null << 'EOF'
-<?php $projectsDir='/home/'.get_current_user().'/Projetos/PHP';$projects=[];if(is_dir($projectsDir)){foreach(scandir($projectsDir)as $item){$path=$projectsDir.'/'.$item;if($item[0]!=='.'&&is_dir($path)&&file_exists($path.'/artisan')){$projects[]=['name'=>$item,'url'=>"https://{$item}.test"];}}}?>
-<!DOCTYPE html><html lang="pt-br"><head><title>Dashboard</title><style>body{font-family:-apple-system,sans-serif;background:#f8f9fa;max-width:800px;margin:auto;padding:2rem}ul{list-style:none;padding:0}li{background:white;border:1px solid #dee2e6;padding:1rem;margin-bottom:1rem;border-radius:.25rem}a{text-decoration:none;font-weight:bold;color:#0d6efd}</style></head>
-<body><h1>🚀 Projetos Laravel</h1><ul><?php foreach($projects as $p):?><li><a href="<?=$p['url']?>" target="_blank"><?=$p['name']?></a></li><?php endforeach;?></ul></body></html>
+<?php $userHome = posix_getpwuid(posix_getuid())['dir']; $projectsDir = $userHome . '/Projetos/PHP'; $projects = []; if (is_dir($projectsDir)) { foreach (scandir($projectsDir) as $item) { $path = $projectsDir . '/' . $item; if ($item[0] !== '.' && is_dir($path) && file_exists($path . '/artisan')) { $projects[] = ['name' => $item, 'url' => "https://{$item}.test"]; } } } ?>
+<!DOCTYPE html><html lang="pt-br"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Dashboard</title><style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;background:#f8f9fa;color:#343a40;max-width:800px;margin:2rem auto;padding:2rem;border-radius:.5rem;box-shadow:0 0 10px rgba(0,0,0,.05)}h1{color:#0d6efd}ul{list-style:none;padding:0}li{background:white;border:1px solid #dee2e6;padding:1rem;margin-bottom:1rem;border-radius:.3rem;display:flex;justify-content:space-between;align-items:center}a{text-decoration:none;font-weight:bold;color:#0d6efd}a:hover{text-decoration:underline}</style></head>
+<body><h1>🚀 Projetos Laravel</h1><ul><?php if(empty($projects)):?><li>Nenhum projeto encontrado. Use <code>laravel-new</code> para criar um.</li><?php else: foreach($projects as $p):?><li><a href="<?=$p['url']?>" target="_blank"><?=$p['name']?></a><span><?=$p['url']?></span></li><?php endforeach; endif;?></ul></body></html>
 EOF
     tee "/etc/nginx/sites-available/_dashboard" > /dev/null << EOF
 server { listen 80; server_name projetos.test; root $PROJECTS_DIR/PHP/_dashboard/public; index index.php;
@@ -343,7 +368,7 @@ EOF
     wget -qO mkcert https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-linux-amd64
     chmod +x mkcert && mv mkcert /usr/local/bin/; sudo -u "$USER_NAME" mkcert -install
     bash <(curl -sL https://raw.githubusercontent.com/axllent/mailpit/develop/install.sh) > /dev/null
-    tee "/etc/systemd/system/mailpit.service" > /dev/null <<< "[Unit]\nDescription=Mailpit\n\n[Service]\nExecStart=/usr/local/bin/mailpit\n\n[Install]\nWantedBy=multi-user.target"
+    tee "/etc/systemd/system/mailpit.service" > /dev/null <<< "[Unit]\nDescription=Mailpit\nAfter=network.target\n\n[Service]\nExecStart=/usr/local/bin/mailpit\n\n[Install]\nWantedBy=multi-user.target"
     systemctl enable mailpit > /dev/null && systemctl start mailpit
     success "Ferramentas adicionais instaladas."
 }
@@ -409,6 +434,9 @@ finalize_installation() {
     if [ "$INSTALL_REDIS" = true ]; then
         echo "  - Redis..................: Ativo e pronto para uso (localhost:6379)"
     fi
+    if [ "$INSTALL_NODEJS" = true ]; then
+        echo "  - NodeJS.................: Instalado (\`node -v\` e \`npm -v\`)"
+    fi
     echo ""
     info "📌 Comandos Disponíveis:"
     echo "  - laravel-new, laravel-remove, laravel-list, db-backup"
@@ -420,9 +448,15 @@ finalize_installation() {
 
 # --- Função Principal (Main) ---
 main() {
+    if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root (sudo)."; fi
+    
+    local log_user=${SUDO_USER:-$(whoami)}
+    local log_home=$(getent passwd "$log_user" | cut -d: -f6)
+    LOG_DIR="$log_home/logs"
     mkdir -p "$LOG_DIR"
+    chown "$log_user":"$log_user" "$LOG_DIR"
+
     exec > >(tee -a "$LOG_DIR/install_laravel_devbox.log") 2>&1
-    if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root."; fi
 
     parse_arguments "$@"
     show_intro_and_confirm
@@ -440,5 +474,4 @@ main() {
 
 # --- Ponto de Entrada do Script ---
 main "$@"
-
 

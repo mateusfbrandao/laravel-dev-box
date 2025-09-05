@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box Uninstaller
-# Versão: 1.1 (Suporte à remoção do Redis)
+# Versão: 1.3 (Adicionado suporte para remoção do NodeJS)
 #
 # Este script remove o ambiente e as ferramentas instaladas pelo
 # script install_devbox.sh.
@@ -16,8 +16,8 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
-USER_NAME=$(logname)
-USER_HOME="/home/$USER_NAME"
+USER_NAME=${SUDO_USER:-$(whoami)}
+USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
 SCRIPTS_DIR="$USER_HOME/.local/bin"
 
 # --- Funções de Log ---
@@ -55,18 +55,18 @@ remove_nginx_sites() {
 # Remove o agendamento de backup do cron
 remove_cronjob() {
     info "Removendo agendamento de backup do cron..."
-    crontab -l -u "$USER_NAME" | grep -v 'db-backup' | crontab -u "$USER_NAME" -
+    (crontab -l -u "$USER_NAME" 2>/dev/null | grep -v 'db-backup' | crontab -u "$USER_NAME" -) || true
     success "Agendamento do cron removido."
 }
 
 # Remove os scripts de ajuda
 remove_helper_scripts() {
     info "Removendo scripts de ajuda de $SCRIPTS_DIR..."
-    rm -f "$SCRIPTS_DIR/laravel-new"
-    rm -f "$SCRIPTS_DIR/laravel-remove"
-    rm -f "$SCRIPTS_DIR/laravel-list"
-    rm -f "$SCRIPTS_DIR/db-backup"
-    rm -f "$SCRIPTS_DIR/laravel-php-switch"
+    rm -f "$SCRIPTS_DIR/laravel-new" \
+          "$SCRIPTS_DIR/laravel-remove" \
+          "$SCRIPTS_DIR/laravel-list" \
+          "$SCRIPTS_DIR/db-backup" \
+          "$SCRIPTS_DIR/laravel-php-switch"
     success "Scripts de ajuda removidos."
 }
 
@@ -75,7 +75,7 @@ clean_shell_config() {
     info "Limpando configurações do shell..."
     for rcfile in "$USER_HOME/.bashrc" "$USER_HOME/.zshrc"; do
         if [ -f "$rcfile" ]; then
-            sed -i '/# Laravel Dev Box PATH/,+1d' "$rcfile"
+            sed -i '/# Laravel Dev Box PATH/,+2d' "$rcfile"
         fi
     done
     success "Configurações do shell limpas."
@@ -86,21 +86,23 @@ remove_packages() {
     info "Removendo pacotes de software..."
     warning "A lista a seguir é uma estimativa dos pacotes instalados."
     PACKAGES_TO_REMOVE=(
-        nala nginx composer mailpit php*
-        mariadb-server mysql-server postgresql
-        phpmyadmin pgadmin4-web redis-server
+        nala nginx composer mailpit 'php*'
+        mariadb-server mariadb-client
+        mysql-server mysql-client
+        postgresql postgresql-client postgresql-contrib
+        pgadmin4-web redis-server nodejs
     )
-    # Usamos o apt para garantir que funcione mesmo que o nala seja removido
-    apt-get purge -y "${PACKAGES_TO_REMOVE[@]}"
-    apt-get autoremove -y
+    apt-get purge --auto-remove -y "${PACKAGES_TO_REMOVE[@]}"
     success "Pacotes removidos."
 }
 
 # Remove repositórios de software
 remove_repositories() {
-    info "Removendo repositórios PPA..."
+    info "Removendo repositórios de software..."
     add-apt-repository --remove -y ppa:ondrej/php > /dev/null 2>&1 || true
-    rm -f /etc/apt/sources.list.d/pgadmin4.list
+    rm -f /etc/apt/sources.list.d/pgadmin4.list /usr/share/keyrings/packages-pgadmin-org.gpg
+    rm -f /etc/apt/sources.list.d/nodesource.list
+    apt-get update
     success "Repositórios removidos."
 }
 
@@ -143,5 +145,4 @@ main() {
 
 # --- Ponto de Entrada ---
 main
-
 
