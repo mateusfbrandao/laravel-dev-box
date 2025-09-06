@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box Uninstaller
-# Versão: 1.3 (Adicionado suporte para remoção do NodeJS)
+# Versão: 1.4 (Usa apt e remove nala)
 #
 # Este script remove o ambiente e as ferramentas instaladas pelo
 # script install_devbox.sh.
@@ -92,7 +92,7 @@ remove_packages() {
         postgresql postgresql-client postgresql-contrib
         pgadmin4-web redis-server nodejs
     )
-    apt-get purge --auto-remove -y "${PACKAGES_TO_REMOVE[@]}"
+    apt purge --auto-remove -y "${PACKAGES_TO_REMOVE[@]}"
     success "Pacotes removidos."
 }
 
@@ -102,7 +102,7 @@ remove_repositories() {
     add-apt-repository --remove -y ppa:ondrej/php > /dev/null 2>&1 || true
     rm -f /etc/apt/sources.list.d/pgadmin4.list /usr/share/keyrings/packages-pgadmin-org.gpg
     rm -f /etc/apt/sources.list.d/nodesource.list
-    apt-get update
+    apt update
     success "Repositórios removidos."
 }
 
@@ -110,7 +110,7 @@ remove_repositories() {
 remove_data_dirs() {
     info "Remoção de diretórios de dados do usuário..."
     warning "O script NÃO removerá diretórios com seus dados por padrão."
-    
+
     for dir in "$USER_HOME/Projetos" "$USER_HOME/logs"; do
         if [ -d "$dir" ]; then
             read -p "Deseja remover o diretório '$dir' e todo o seu conteúdo? (s/N): " -n 1 -r
@@ -136,7 +136,7 @@ main() {
     clean_shell_config
     remove_repositories
     remove_packages
-    #remove_data_dirs
+    remove_data_dirs
 
     echo
     success "✅ Ambiente Laravel Dev Box desinstalado com sucesso."

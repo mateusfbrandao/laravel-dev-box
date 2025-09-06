@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 4.0 (Adiciona utilizador ao grupo www-data para corrigir permissões)
+# Versão: 4.7 (Melhora a instalação e configuração do phpMyAdmin)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -73,7 +73,7 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v4.0"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v4.7"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
@@ -248,25 +248,21 @@ install_packages() {
     fi
 }
 
-# Configura o PHP-FPM
+# Configura o PHP-FPM para ser executado como o utilizador atual
 configure_php_fpm() {
-    info "Configurando permissões do socket PHP-FPM..."
+    info "Configurando o PHP-FPM para ser executado como '$USER_NAME'..."
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do
-        # Garante que o Nginx pode comunicar com o PHP-FPM
-        sed -i 's/;listen.owner = www-data/listen.owner = www-data/g' /etc/php/"$version"/fpm/pool.d/www.conf
-        sed -i 's/;listen.group = www-data/listen.group = www-data/g' /etc/php/"$version"/fpm/pool.d/www.conf
-        sed -i 's/;listen.mode = 0660/listen.mode = 0660/g' /etc/php/"$version"/fpm/pool.d/www.conf
+        # Altera o utilizador e o grupo no pool de configuração do FPM
+        sed -i "s#^user = .*#user = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
+        sed -i "s#^group = .*#group = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
+        
+        # Define o dono e o grupo do socket para permitir a comunicação com o Nginx
+        sed -i "s#^;*listen.owner = .*#listen.owner = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
+        sed -i "s#^;*listen.group = .*#listen.group = www-data#g" /etc/php/"$version"/fpm/pool.d/www.conf
+        sed -i "s#^;*listen.mode = .*#listen.mode = 0660#g" /etc/php/"$version"/fpm/pool.d/www.conf
     done
-    success "Permissões do PHP-FPM configuradas."
+    success "PHP-FPM configurado."
 }
-
-# Adiciona o utilizador ao grupo do servidor web para evitar problemas de permissão de ficheiros
-configure_user_permissions() {
-    info "Adicionando utilizador '$USER_NAME' ao grupo 'www-data'..."
-    usermod -aG www-data "$USER_NAME"
-    success "Utilizador adicionado ao grupo 'www-data'."
-}
-
 
 # Configura o banco de dados
 configure_database() {
@@ -299,8 +295,9 @@ if [ -z "\$PROJECT_NAME" ]; then echo "❌ Uso: laravel-new <nome>"; exit 1; fi
 if [ -d "\$PROJECT_DIR" ]; then echo "❌ O projeto '\$PROJECT_NAME' já existe."; exit 1; fi
 echo "🚀 Criando projeto \$PROJECT_NAME..."; cd "\$USER_HOME/Projetos/PHP"
 composer create-project laravel/laravel \$PROJECT_NAME --quiet
-sudo chown -R \$USER_NAME:www-data \$PROJECT_DIR
-sudo chmod -R 775 \$PROJECT_DIR/storage \$PROJECT_DIR/bootstrap/cache
+# As permissões são mais simples agora que o PHP-FPM corre como o utilizador
+sudo chown -R \$USER_NAME:\$USER_NAME \$PROJECT_DIR
+sudo chmod -R 755 \$PROJECT_DIR
 echo "⚙️  Configurando Nginx..."; sudo tee \$NGINX_CONF > /dev/null << EOFF
 server { listen 80; server_name \$DOMAIN; root \$PROJECT_DIR/public; index index.php; charset utf-8;
 location / { try_files \\\$uri \\\$uri/ /index.php?\\\$query_string; }
@@ -382,19 +379,68 @@ install_additional_tools() {
         sh -c 'echo "deb [signed-by=/usr/share/keyrings/packages-pgadmin-org.gpg] https://ftp.postgresql.org/pub/pgadmin/pgadmin4/apt/$(lsb_release -cs) pgadmin4 main" > /etc/apt/sources.list.d/pgadmin4.list'
         apt-get update; apt-get install -y pgadmin4-web; configure_pgadmin
     else
-        info "Instalando phpMyAdmin para $DB_NAME..."
+        info "Instalando e configurando o phpMyAdmin..."
         # Limpa instalações anteriores para garantir que o processo seja idempotente
         rm -f phpmyadmin.zip
         rm -rf /usr/share/phpmyadmin /usr/share/phpMyAdmin-*-all-languages
-        wget -qO phpmyadmin.zip https://files.phpmyadmin.net/phpMyAdmin/5.2.1/phpMyAdmin-5.2.1-all-languages.zip
-        unzip -q phpmyadmin.zip -d /usr/share; mv /usr/share/phpMyAdmin-5.2.1-all-languages /usr/share/phpmyadmin; rm phpmyadmin.zip
-        BLOWFISH_SECRET=$(openssl rand -base64 32)
+        
+        # Instala a versão mais recente
+        wget -qO phpmyadmin.zip https://files.phpmyadmin.net/phpMyAdmin/5.2.2/phpMyAdmin-5.2.2-all-languages.zip
+        unzip -q phpmyadmin.zip -d /usr/share; mv /usr/share/phpMyAdmin-5.2.2-all-languages /usr/share/phpmyadmin; rm phpmyadmin.zip
+        
+        # Cria a configuração básica com a chave de criptografia correta
+        BLOWFISH_SECRET=$(openssl rand -hex 16)
         cp /usr/share/phpmyadmin/config.sample.inc.php /usr/share/phpmyadmin/config.inc.php
         sed -i "s#\['blowfish_secret'\] = ''#\['blowfish_secret'\] = '$BLOWFISH_SECRET'#" /usr/share/phpmyadmin/config.inc.php
-        chown -R www-data:www-data /usr/share/phpmyadmin
+        
+        # Cria o diretório temporário e define as permissões corretas
+        mkdir -p /usr/share/phpmyadmin/tmp
+        chown -R "$USER_NAME":"$USER_NAME" /usr/share/phpmyadmin/tmp
+        
+        # Cria a base de dados e o utilizador para o armazenamento de configuração
+        PMA_PASS=$(openssl rand -hex 16)
+        mysql -u root -p"${DB_ROOT_PASS}" <<_EOF_
+CREATE USER IF NOT EXISTS 'pma'@'localhost' IDENTIFIED BY '${PMA_PASS}';
+CREATE DATABASE IF NOT EXISTS phpmyadmin;
+GRANT ALL PRIVILEGES ON phpmyadmin.* TO 'pma'@'localhost';
+FLUSH PRIVILEGES;
+_EOF_
+        mysql -u root -p"${DB_ROOT_PASS}" phpmyadmin < /usr/share/phpmyadmin/sql/create_tables.sql
+
+        # Adiciona a configuração avançada ao ficheiro de configuração
+        tee -a "/usr/share/phpmyadmin/config.inc.php" > /dev/null << EOFF
+/*
+ * Configuração avançada e diretório temporário
+ */
+\$cfg['TempDir'] = '/usr/share/phpmyadmin/tmp';
+\$cfg['Servers'][\$i]['controluser'] = 'pma';
+\$cfg['Servers'][\$i]['controlpass'] = '${PMA_PASS}';
+\$cfg['Servers'][\$i]['pmadb'] = 'phpmyadmin';
+\$cfg['Servers'][\$i]['bookmarktable'] = 'pma__bookmark';
+\$cfg['Servers'][\$i]['relation'] = 'pma__relation';
+\$cfg['Servers'][\$i]['table_info'] = 'pma__table_info';
+\$cfg['Servers'][\$i]['table_coords'] = 'pma__table_coords';
+\$cfg['Servers'][\$i]['pdf_pages'] = 'pma__pdf_pages';
+\$cfg['Servers'][\$i]['column_info'] = 'pma__column_info';
+\$cfg['Servers'][\$i]['history'] = 'pma__history';
+\$cfg['Servers'][\$i]['table_uiprefs'] = 'pma__table_uiprefs';
+\$cfg['Servers'][\$i]['tracking'] = 'pma__tracking';
+\$cfg['Servers'][\$i]['userconfig'] = 'pma__userconfig';
+\$cfg['Servers'][\$i]['recent'] = 'pma__recent';
+\$cfg['Servers'][\$i]['favorite'] = 'pma__favorite';
+\$cfg['Servers'][\$i]['users'] = 'pma__users';
+\$cfg['Servers'][\$i]['usergroups'] = 'pma__usergroups';
+\$cfg['Servers'][\$i]['navigationhiding'] = 'pma__navigationhiding';
+\$cfg['Servers'][\$i]['savedsearches'] = 'pma__savedsearches';
+\$cfg['Servers'][\$i]['central_columns'] = 'pma__central_columns';
+\$cfg['Servers'][\$i]['designer_settings'] = 'pma__designer_settings';
+\$cfg['Servers'][\$i]['export_templates'] = 'pma__export_templates';
+EOFF
+        
+        # Configura o Nginx
         tee "/etc/nginx/sites-available/phpmyadmin" > /dev/null << EOF
 server { listen 80; server_name pma.test; root /usr/share/phpmyadmin; index index.php;
-location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/${PHP_VERSION}-fpm.sock; }}
+location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock; }}
 EOF
         ln -sf /etc/nginx/sites-available/phpmyadmin /etc/nginx/sites-enabled/
         grep -q "pma.test" /etc/hosts || echo "127.0.0.1    pma.test" | tee -a /etc/hosts > /dev/null
@@ -410,7 +456,7 @@ EOF
 EOF
     tee "/etc/nginx/sites-available/_dashboard" > /dev/null << EOF
 server { listen 80; server_name projetos.test; root $PROJECTS_DIR/PHP/_dashboard/public; index index.php;
-location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/${PHP_VERSION}-fpm.sock; }}
+location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock; }}
 EOF
     ln -sf /etc/nginx/sites-available/_dashboard /etc/nginx/sites-enabled/; grep -q "projetos.test" /etc/hosts || echo "127.0.0.1    projetos.test" | tee -a /etc/hosts > /dev/null
     wget -qO mkcert https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-linux-amd64
@@ -469,8 +515,6 @@ finalize_installation() {
     echo "========================================================================"
     success "🎉 AMBIENTE LARAVEL DEV BOX COMPLETO E PRONTO PARA USO!"
     echo "========================================================================"
-    warning "IMPORTANTE: É necessário REINICIAR ou fazer LOGOUT/LOGIN para que as alterações de grupo do utilizador tenham efeito."
-    echo ""
     info "Para começar, abra um NOVO terminal ou execute: source $RC_FILE"
     echo ""
     info "📌 URLs Úteis:"
@@ -515,7 +559,6 @@ main() {
     initial_system_setup
     install_packages
     configure_php_fpm
-    configure_user_permissions
     configure_database
     install_helper_scripts
     configure_shell
