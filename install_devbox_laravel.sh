@@ -82,7 +82,7 @@ show_intro_and_confirm() {
     echo "  - Redis (Opcional)"
     echo "  - Ferramentas: laravel-new, laravel-remove, laravel-list, laravel-php-switch"
     echo "--------------------------------------------------"
-    
+
     if [ "$NON_INTERACTIVE" = true ]; then
         info "Executando em modo não interativo."
         return
@@ -120,7 +120,7 @@ get_user_preferences() {
     read -sp "Digite uma senha para o usuário 'root'/'postgres' do banco de dados [Padrão: root]: " DB_ROOT_PASS
     echo
     DB_ROOT_PASS=${DB_ROOT_PASS:-root}
-    
+
     read -p "Deseja instalar o Redis para cache/filas? (s/N): " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Ss]$ ]]; then
@@ -180,7 +180,7 @@ initial_system_setup() {
     else
         success "Repositório PPA do PHP (ppa:ondrej/php) já existe."
     fi
-    
+
     # Adiciona o repositório do Node.js se o utilizador optou por isso e se não existir
     if [ "$INSTALL_NODEJS" = true ]; then
         if [ ! -f /etc/apt/sources.list.d/nodesource.list ]; then
@@ -195,7 +195,7 @@ initial_system_setup() {
             success "Repositório do NodeSource para NodeJS já existe."
         fi
     fi
-    
+
     apt-get update
 
     info "Criando diretórios de trabalho..."
@@ -255,7 +255,7 @@ configure_php_fpm() {
         # Altera o utilizador e o grupo no pool de configuração do FPM
         sed -i "s#^user = .*#user = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
         sed -i "s#^group = .*#group = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
-        
+
         # Define o dono e o grupo do socket para permitir a comunicação com o Nginx
         sed -i "s#^;*listen.owner = .*#listen.owner = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
         sed -i "s#^;*listen.group = .*#listen.group = www-data#g" /etc/php/"$version"/fpm/pool.d/www.conf
@@ -383,20 +383,20 @@ install_additional_tools() {
         # Limpa instalações anteriores para garantir que o processo seja idempotente
         rm -f phpmyadmin.zip
         rm -rf /usr/share/phpmyadmin /usr/share/phpMyAdmin-*-all-languages
-        
+
         # Instala a versão mais recente
         wget -qO phpmyadmin.zip https://files.phpmyadmin.net/phpMyAdmin/5.2.2/phpMyAdmin-5.2.2-all-languages.zip
         unzip -q phpmyadmin.zip -d /usr/share; mv /usr/share/phpMyAdmin-5.2.2-all-languages /usr/share/phpmyadmin; rm phpmyadmin.zip
-        
+
         # Cria a configuração básica com a chave de criptografia correta
         BLOWFISH_SECRET=$(openssl rand -hex 16)
         cp /usr/share/phpmyadmin/config.sample.inc.php /usr/share/phpmyadmin/config.inc.php
         sed -i "s#\['blowfish_secret'\] = ''#\['blowfish_secret'\] = '$BLOWFISH_SECRET'#" /usr/share/phpmyadmin/config.inc.php
-        
+
         # Cria o diretório temporário e define as permissões corretas
         mkdir -p /usr/share/phpmyadmin/tmp
         chown -R "$USER_NAME":"$USER_NAME" /usr/share/phpmyadmin/tmp
-        
+
         # Cria a base de dados e o utilizador para o armazenamento de configuração
         PMA_PASS=$(openssl rand -hex 16)
         mysql -u root -p"${DB_ROOT_PASS}" <<_EOF_
@@ -436,7 +436,7 @@ _EOF_
 \$cfg['Servers'][\$i]['designer_settings'] = 'pma__designer_settings';
 \$cfg['Servers'][\$i]['export_templates'] = 'pma__export_templates';
 EOFF
-        
+
         # Configura o Nginx
         tee "/etc/nginx/sites-available/phpmyadmin" > /dev/null << EOF
 server { listen 80; server_name pma.test; root /usr/share/phpmyadmin; index index.php;
@@ -502,12 +502,12 @@ finalize_installation() {
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl enable php${version}-fpm > /dev/null; done
     systemctl restart nginx "$DB_SERVICE_NAME"
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl restart php${version}-fpm; done
-    
+
     if [ "$INSTALL_REDIS" = true ]; then
         systemctl enable redis-server > /dev/null
         systemctl restart redis-server
     fi
-    
+
     success "Serviços reiniciados."
 
     RC_FILE="$USER_HOME/.bashrc" && [[ "$(getent passwd "$USER_NAME" | cut -d: -f7)" == *"zsh"* ]] && RC_FILE="$USER_HOME/.zshrc"
@@ -543,7 +543,7 @@ finalize_installation() {
 # --- Função Principal (Main) ---
 main() {
     if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root (sudo)."; fi
-    
+
     local log_user=${SUDO_USER:-$(whoami)}
     local log_home=$(getent passwd "$log_user" | cut -d: -f6)
     LOG_DIR="$log_home/logs"
@@ -569,4 +569,3 @@ main() {
 
 # --- Ponto de Entrada do Script ---
 main "$@"
-
