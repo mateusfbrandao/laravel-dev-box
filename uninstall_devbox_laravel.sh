@@ -38,7 +38,7 @@ warning() { echo -e "${RED}⚠️  $1${NC}"; }
 gather_items_to_remove() {
     # Lista de pacotes específicos a verificar
     local packages_to_check=(
-        nala nginx composer mailpit
+        nginx composer mailpit
         mariadb-server mariadb-client
         mysql-server mysql-client
         postgresql postgresql-client postgresql-contrib
@@ -95,13 +95,13 @@ show_summary_and_confirm() {
     warning "Este script irá remover o ambiente Laravel Dev Box do seu sistema."
     echo ""
     info "A verificar os componentes instalados..."
-    
+
     gather_items_to_remove
 
     echo "--------------------------------------------------"
     echo "            RESUMO DA DESINSTALAÇÃO"
     echo "--------------------------------------------------"
-    
+
     # Exibe os itens encontrados
     if [ ${#PACKAGES_TO_REMOVE[@]} -gt 0 ]; then
         info "Pacotes de software a serem removidos:"
@@ -135,7 +135,7 @@ show_summary_and_confirm() {
         exit 0
     fi
     echo "--------------------------------------------------"
-    
+
     read -p "Tem a certeza de que deseja remover permanentemente os itens listados acima? (s/N): " -n 1 -r
     echo
     if [[ ! $REPLY =~ ^[Ss]$ ]]; then
@@ -207,13 +207,13 @@ remove_repositories() {
     if grep -q -R "^deb .*ondrej/php" /etc/apt/sources.list.d/ 2>/dev/null; then
         add-apt-repository --remove -y ppa:ondrej/php > /dev/null 2>&1 || true
     fi
-    
+
     # Remove o repositório do pgAdmin4 se existir
     rm -f /etc/apt/sources.list.d/pgadmin4.list /usr/share/keyrings/packages-pgadmin-org.gpg
-    
+
     # Remove o repositório do NodeSource se existir
     rm -f /etc/apt/sources.list.d/nodesource.list
-    
+
     apt-get update
     success "Repositórios removidos."
 }
@@ -222,7 +222,7 @@ remove_repositories() {
 remove_data_dirs() {
     info "Remoção de diretórios de dados do usuário..."
     warning "O script NÃO removerá diretórios com seus dados por padrão."
-    
+
     for dir in "$USER_HOME/Projetos" "$USER_HOME/logs"; do
         if [ -d "$dir" ]; then
             read -p "Deseja remover o diretório '$dir' e todo o seu conteúdo? (s/N): " -n 1 -r
@@ -240,9 +240,9 @@ remove_data_dirs() {
 # --- Função Principal (Main) ---
 main() {
     if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root."; fi
-    
+
     show_summary_and_confirm
-    
+
     remove_nginx_sites
     remove_cronjob
     remove_helper_scripts

@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 4.7 (Melhora a instalação e configuração do phpMyAdmin)
+# Versão: 6.0 (Criação e configuração automática da base de dados)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -73,7 +73,7 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v4.7"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v6.0"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
@@ -82,7 +82,7 @@ show_intro_and_confirm() {
     echo "  - Redis (Opcional)"
     echo "  - Ferramentas: laravel-new, laravel-remove, laravel-list, laravel-php-switch"
     echo "--------------------------------------------------"
-
+    
     if [ "$NON_INTERACTIVE" = true ]; then
         info "Executando em modo não interativo."
         return
@@ -120,7 +120,7 @@ get_user_preferences() {
     read -sp "Digite uma senha para o usuário 'root'/'postgres' do banco de dados [Padrão: root]: " DB_ROOT_PASS
     echo
     DB_ROOT_PASS=${DB_ROOT_PASS:-root}
-
+    
     read -p "Deseja instalar o Redis para cache/filas? (s/N): " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Ss]$ ]]; then
@@ -138,20 +138,33 @@ get_user_preferences() {
 setup_variables() {
     USER_NAME=${SUDO_USER:-$(whoami)}
     USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+    CONFIG_DIR="$USER_HOME/.config/devbox"
     PROJECTS_DIR="$USER_HOME/Projetos"
     SCRIPTS_DIR="$USER_HOME/.local/bin"
     BACKUP_DIR="$PROJECTS_DIR/Backups/DB"
     SERVER_IP=$(hostname -I | awk '{print $1}')
 
     if [ "$DB_CHOICE" = "1" ]; then
-        DB_SERVER="mariadb-server" DB_CLIENT="mariadb-client" DB_NAME="MariaDB" DB_SERVICE_NAME="mariadb"
+        DB_SERVER="mariadb-server" DB_CLIENT="mariadb-client" DB_NAME="MariaDB" DB_SERVICE_NAME="mariadb" DB_TYPE="mysql"
     elif [ "$DB_CHOICE" = "2" ]; then
-        DB_SERVER="mysql-server" DB_CLIENT="mysql-client" DB_NAME="MySQL" DB_SERVICE_NAME="mysql"
+        DB_SERVER="mysql-server" DB_CLIENT="mysql-client" DB_NAME="MySQL" DB_SERVICE_NAME="mysql" DB_TYPE="mysql"
     elif [ "$DB_CHOICE" = "3" ]; then
-        DB_SERVER="postgresql postgresql-contrib" DB_CLIENT="postgresql-client" DB_NAME="PostgreSQL" DB_SERVICE_NAME="postgresql"
+        DB_SERVER="postgresql postgresql-contrib" DB_CLIENT="postgresql-client" DB_NAME="PostgreSQL" DB_SERVICE_NAME="postgresql" DB_TYPE="pgsql"
     else
         error "Opção de banco de dados inválida."
     fi
+}
+
+# Salva a configuração da base de dados para ser usada pelos scripts de ajuda
+save_devbox_config() {
+    info "Salvando configuração da base de dados..."
+    sudo -u "$USER_NAME" mkdir -p "$CONFIG_DIR"
+    
+    sudo -u "$USER_NAME" tee "$CONFIG_DIR/db.conf" > /dev/null << EOF
+DB_CONNECTION=${DB_TYPE}
+DB_ROOT_PASSWORD='${DB_ROOT_PASS}'
+EOF
+    success "Configuração salva em $CONFIG_DIR/db.conf."
 }
 
 # Prepara o sistema
@@ -180,7 +193,7 @@ initial_system_setup() {
     else
         success "Repositório PPA do PHP (ppa:ondrej/php) já existe."
     fi
-
+    
     # Adiciona o repositório do Node.js se o utilizador optou por isso e se não existir
     if [ "$INSTALL_NODEJS" = true ]; then
         if [ ! -f /etc/apt/sources.list.d/nodesource.list ]; then
@@ -195,11 +208,11 @@ initial_system_setup() {
             success "Repositório do NodeSource para NodeJS já existe."
         fi
     fi
-
+    
     apt-get update
 
     info "Criando diretórios de trabalho..."
-    sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR/PHP" "$SCRIPTS_DIR" "$BACKUP_DIR" "$LOG_DIR"
+    sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR/PHP" "$SCRIPTS_DIR" "$BACKUP_DIR" "$LOG_DIR" "$CONFIG_DIR"
     success "Diretórios criados."
 }
 
@@ -255,7 +268,7 @@ configure_php_fpm() {
         # Altera o utilizador e o grupo no pool de configuração do FPM
         sed -i "s#^user = .*#user = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
         sed -i "s#^group = .*#group = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
-
+        
         # Define o dono e o grupo do socket para permitir a comunicação com o Nginx
         sed -i "s#^;*listen.owner = .*#listen.owner = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
         sed -i "s#^;*listen.group = .*#listen.group = www-data#g" /etc/php/"$version"/fpm/pool.d/www.conf
@@ -268,8 +281,16 @@ configure_php_fpm() {
 configure_database() {
     info "Configurando o $DB_NAME..."
     if [ "$DB_CHOICE" = "3" ]; then
+        # A configuração do PostgreSQL é tipicamente mais simples e pode ser repetida
         sudo -u postgres psql -c "ALTER USER postgres WITH PASSWORD '$DB_ROOT_PASS';"
     else
+        # Verifica se já conseguimos conectar com a senha fornecida.
+        if mysql -u root -p"${DB_ROOT_PASS}" -e "SELECT 1" &> /dev/null; then
+            success "$DB_NAME já parece estar configurado."
+            return
+        fi
+        
+        info "A tentar a configuração inicial do $DB_NAME (isto é normal numa instalação nova)..."
         # Executa todos os comandos de configuração de uma só vez para evitar problemas de autenticação
         sudo mysql --user=root <<_EOF_
 ALTER USER 'root'@'localhost' IDENTIFIED BY '${DB_ROOT_PASS}';
@@ -285,30 +306,72 @@ _EOF_
 install_helper_scripts() {
     info "Instalando scripts de ajuda em $SCRIPTS_DIR..."
     # Script laravel-new
-    sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/laravel-new" > /dev/null << EOF
+    sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/laravel-new" > /dev/null << 'EOF'
 #!/bin/bash
-PROJECT_NAME=\$1; USER_NAME=\$(whoami); USER_HOME=\$(getent passwd "\$USER_NAME" | cut -d: -f6)
-PROJECT_DIR="\$USER_HOME/Projetos/PHP/\$PROJECT_NAME"; DOMAIN="\$PROJECT_NAME.test"
-NGINX_CONF="/etc/nginx/sites-available/\$PROJECT_NAME"; PHP_FPM_SOCK_PATH="/run/php/php\$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;'\
-)-fpm.sock"
-if [ -z "\$PROJECT_NAME" ]; then echo "❌ Uso: laravel-new <nome>"; exit 1; fi
-if [ -d "\$PROJECT_DIR" ]; then echo "❌ O projeto '\$PROJECT_NAME' já existe."; exit 1; fi
-echo "🚀 Criando projeto \$PROJECT_NAME..."; cd "\$USER_HOME/Projetos/PHP"
-composer create-project laravel/laravel \$PROJECT_NAME --quiet
-# As permissões são mais simples agora que o PHP-FPM corre como o utilizador
-sudo chown -R \$USER_NAME:\$USER_NAME \$PROJECT_DIR
-sudo chmod -R 755 \$PROJECT_DIR
-echo "⚙️  Configurando Nginx..."; sudo tee \$NGINX_CONF > /dev/null << EOFF
-server { listen 80; server_name \$DOMAIN; root \$PROJECT_DIR/public; index index.php; charset utf-8;
-location / { try_files \\\$uri \\\$uri/ /index.php?\\\$query_string; }
-location ~ \\.php\$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:\$PHP_FPM_SOCK_PATH; }}
+PROJECT_NAME=$1
+if [ -z "$PROJECT_NAME" ]; then echo "❌ Uso: laravel-new <nome-do-projeto>"; exit 1; fi
+
+USER_NAME=$(whoami)
+USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+PROJECT_DIR="$USER_HOME/Projetos/PHP/$PROJECT_NAME"
+DOMAIN="$PROJECT_NAME.test"
+CONFIG_FILE="$USER_HOME/.config/devbox/db.conf"
+
+if [ -d "$PROJECT_DIR" ]; then echo "❌ O projeto '$PROJECT_NAME' já existe."; exit 1; fi
+if [ ! -f "$CONFIG_FILE" ]; then
+    echo "❌ Ficheiro de configuração '$CONFIG_FILE' não encontrado." >&2
+    exit 1
+fi
+
+source "$CONFIG_FILE"
+
+echo "🚀 Criando projeto Laravel '$PROJECT_NAME'..."
+cd "$USER_HOME/Projetos/PHP"
+composer create-project laravel/laravel "$PROJECT_NAME" --quiet
+
+echo "⚙️  Configurando a base de dados..."
+DB_NAME=$(echo "$PROJECT_NAME" | sed 's/[^a-zA-Z0-9_]//g')
+if [ "$DB_CONNECTION" == "pgsql" ]; then
+    export PGPASSWORD=$DB_ROOT_PASSWORD
+    psql -U postgres -c "CREATE DATABASE \"$DB_NAME\";"
+    unset PGPASSWORD
+else
+    mysql -u root -p"$DB_ROOT_PASSWORD" -e "CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+fi
+
+echo "📝 Atualizando ficheiro .env..."
+cd "$PROJECT_DIR"
+sed -i "s/DB_CONNECTION=sqlite/DB_CONNECTION=$DB_CONNECTION/" .env
+sed -i "s/DB_DATABASE=laravel/DB_DATABASE=$DB_NAME/" .env
+sed -i "s/DB_USERNAME=root/DB_USERNAME=root/" .env
+sed -i "s/DB_PASSWORD=/DB_PASSWORD='$DB_ROOT_PASSWORD'/" .env
+rm -f database/database.sqlite
+
+sudo chown -R $USER_NAME:$USER_NAME "$PROJECT_DIR"
+sudo chmod -R 755 "$PROJECT_DIR"
+
+echo "⚙️  Configurando Nginx..."
+NGINX_CONF="/etc/nginx/sites-available/$PROJECT_NAME"
+PHP_FPM_SOCK_PATH="/run/php/php$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')-fpm.sock"
+sudo tee "$NGINX_CONF" > /dev/null << EOFF
+server { listen 80; server_name $DOMAIN; root $PROJECT_DIR/public; index index.php; charset utf-8;
+location / { try_files \$uri \$uri/ /index.php?\$query_string; }
+location ~ \.php\$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:$PHP_FPM_SOCK_PATH; }}
 EOFF
-sudo ln -sf \$NGINX_CONF /etc/nginx/sites-enabled/
-grep -q "\$DOMAIN" /etc/hosts || echo "127.0.0.1    \$DOMAIN" | sudo tee -a /etc/hosts > /dev/null
-echo "🔒 Gerando certificado HTTPS..."; cd \$PROJECT_DIR; mkcert \$DOMAIN
-sudo sed -i '/listen 80;/a \\    listen 443 ssl; \\\n    ssl_certificate \$PWD/\$DOMAIN.pem; \\\n    ssl_certificate_key \$PWD/\$DOMAIN-key.pem;' "\$NGINX_CONF"
-sudo nginx -t && sudo systemctl reload nginx; cd \$PROJECT_DIR && php artisan key:generate --quiet
-echo "✅ Projeto criado! Acesse: https://\$DOMAIN"
+
+sudo ln -sf "$NGINX_CONF" /etc/nginx/sites-enabled/
+grep -q "$DOMAIN" /etc/hosts || echo "127.0.0.1    $DOMAIN" | sudo tee -a /etc/hosts > /dev/null
+
+echo "🔒 Gerando certificado HTTPS..."
+mkcert "$DOMAIN"
+sudo sed -i "/listen 80;/a \    listen 443 ssl;\\n    ssl_certificate $PWD/$DOMAIN.pem;\\n    ssl_certificate_key $PWD/$DOMAIN-key.pem;" "$NGINX_CONF"
+
+sudo nginx -t && sudo systemctl reload nginx
+php artisan key:generate --quiet
+
+echo "✅ Projeto criado! Base de dados '$DB_NAME' pronta."
+echo "   Acesse: https://$DOMAIN"
+echo "   Pode agora executar 'php artisan migrate'."
 EOF
     # Script laravel-remove
     sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/laravel-remove" > /dev/null << 'EOF'
@@ -383,20 +446,20 @@ install_additional_tools() {
         # Limpa instalações anteriores para garantir que o processo seja idempotente
         rm -f phpmyadmin.zip
         rm -rf /usr/share/phpmyadmin /usr/share/phpMyAdmin-*-all-languages
-
+        
         # Instala a versão mais recente
         wget -qO phpmyadmin.zip https://files.phpmyadmin.net/phpMyAdmin/5.2.2/phpMyAdmin-5.2.2-all-languages.zip
         unzip -q phpmyadmin.zip -d /usr/share; mv /usr/share/phpMyAdmin-5.2.2-all-languages /usr/share/phpmyadmin; rm phpmyadmin.zip
-
+        
         # Cria a configuração básica com a chave de criptografia correta
         BLOWFISH_SECRET=$(openssl rand -hex 16)
         cp /usr/share/phpmyadmin/config.sample.inc.php /usr/share/phpmyadmin/config.inc.php
         sed -i "s#\['blowfish_secret'\] = ''#\['blowfish_secret'\] = '$BLOWFISH_SECRET'#" /usr/share/phpmyadmin/config.inc.php
-
+        
         # Cria o diretório temporário e define as permissões corretas
         mkdir -p /usr/share/phpmyadmin/tmp
         chown -R "$USER_NAME":"$USER_NAME" /usr/share/phpmyadmin/tmp
-
+        
         # Cria a base de dados e o utilizador para o armazenamento de configuração
         PMA_PASS=$(openssl rand -hex 16)
         mysql -u root -p"${DB_ROOT_PASS}" <<_EOF_
@@ -436,7 +499,7 @@ _EOF_
 \$cfg['Servers'][\$i]['designer_settings'] = 'pma__designer_settings';
 \$cfg['Servers'][\$i]['export_templates'] = 'pma__export_templates';
 EOFF
-
+        
         # Configura o Nginx
         tee "/etc/nginx/sites-available/phpmyadmin" > /dev/null << EOF
 server { listen 80; server_name pma.test; root /usr/share/phpmyadmin; index index.php;
@@ -461,10 +524,24 @@ EOF
     ln -sf /etc/nginx/sites-available/_dashboard /etc/nginx/sites-enabled/; grep -q "projetos.test" /etc/hosts || echo "127.0.0.1    projetos.test" | tee -a /etc/hosts > /dev/null
     wget -qO mkcert https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-linux-amd64
     chmod +x mkcert && mv mkcert /usr/local/bin/; sudo -u "$USER_NAME" mkcert -install
+    
+    info "Instalando Mailpit..."
     bash <(curl -sL https://raw.githubusercontent.com/axllent/mailpit/develop/install.sh) > /dev/null
-    tee "/etc/systemd/system/mailpit.service" > /dev/null <<< "[Unit]\nDescription=Mailpit\nAfter=network.target\n\n[Service]\nExecStart=/usr/local/bin/mailpit\n\n[Install]\nWantedBy=multi-user.target"
+    tee "/etc/systemd/system/mailpit.service" > /dev/null << 'EOF'
+[Unit]
+Description=Mailpit
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/mailpit
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
     systemctl enable mailpit > /dev/null && systemctl start mailpit
-    success "Ferramentas adicionais instaladas."
+    success "Mailpit instalado."
 }
 
 # Configura os backups
@@ -502,12 +579,12 @@ finalize_installation() {
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl enable php${version}-fpm > /dev/null; done
     systemctl restart nginx "$DB_SERVICE_NAME"
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl restart php${version}-fpm; done
-
+    
     if [ "$INSTALL_REDIS" = true ]; then
         systemctl enable redis-server > /dev/null
         systemctl restart redis-server
     fi
-
+    
     success "Serviços reiniciados."
 
     RC_FILE="$USER_HOME/.bashrc" && [[ "$(getent passwd "$USER_NAME" | cut -d: -f7)" == *"zsh"* ]] && RC_FILE="$USER_HOME/.zshrc"
@@ -543,7 +620,7 @@ finalize_installation() {
 # --- Função Principal (Main) ---
 main() {
     if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root (sudo)."; fi
-
+    
     local log_user=${SUDO_USER:-$(whoami)}
     local log_home=$(getent passwd "$log_user" | cut -d: -f6)
     LOG_DIR="$log_home/logs"
@@ -556,6 +633,7 @@ main() {
     show_intro_and_confirm
     get_user_preferences
     setup_variables
+    save_devbox_config
     initial_system_setup
     install_packages
     configure_php_fpm
@@ -569,3 +647,4 @@ main() {
 
 # --- Ponto de Entrada do Script ---
 main "$@"
+
