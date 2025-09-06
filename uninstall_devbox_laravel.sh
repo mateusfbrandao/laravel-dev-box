@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box Uninstaller
-# Versão: 1.6 (Mostra um resumo do que será removido antes da confirmação)
+# Versão: 1.7 (Adiciona remoção de ficheiros de configuração)
 #
 # Este script remove o ambiente e as ferramentas instaladas pelo
 # script install_devbox.sh.
@@ -20,13 +20,14 @@ USER_NAME=${SUDO_USER:-$(whoami)}
 USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
 SCRIPTS_DIR="$USER_HOME/.local/bin"
 
-# Variáveis para armazenar os itens a serem removidos
-PACKAGES_TO_REMOVE=()
-SCRIPTS_TO_REMOVE=()
-NGINX_FILES_TO_REMOVE=()
-HOSTS_ENTRIES_TO_REMOVE=()
-CRONJOB_EXISTS=false
-SHELL_CONFIG_EXISTS=false
+# --- Listas de Itens a Remover ---
+packages_to_remove=()
+scripts_to_remove=()
+nginx_files_to_remove=()
+hosts_entries_to_remove=()
+cronjob_exists=false
+shell_config_exists=false
+config_files_to_remove=()
 
 # --- Funções de Log ---
 info() { echo -e "${YELLOW}➜ $1${NC}"; }
@@ -34,109 +35,103 @@ success() { echo -e "${GREEN}✔ $1${NC}"; }
 error() { echo -e "${RED}✖ $1${NC}"; exit 1; }
 warning() { echo -e "${RED}⚠️  $1${NC}"; }
 
-# Verifica e reúne todos os componentes do Dev Box a serem removidos
+# Reúne todos os componentes instalados
 gather_items_to_remove() {
-    # Lista de pacotes específicos a verificar
-    local packages_to_check=(
-        nginx composer mailpit
-        mariadb-server mariadb-client
-        mysql-server mysql-client
-        postgresql postgresql-client postgresql-contrib
-        pgadmin4-web redis-server nodejs
+    # Lista de pacotes potenciais
+    local potential_packages=(
+        nginx composer mailpit php* mariadb-server mysql-server postgresql
+        phpmyadmin pgadmin4-web redis-server nodejs build-essential
     )
-    for pkg in "${packages_to_check[@]}"; do
+    for pkg in "${potential_packages[@]}"; do
         if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
-            PACKAGES_TO_REMOVE+=("$pkg")
+            packages_to_remove+=("$pkg")
         fi
     done
-    local php_packages
-    php_packages=$(dpkg-query -W -f='${Package}\n' 'php*' 2>/dev/null)
-    if [ -n "$php_packages" ]; then
-        PACKAGES_TO_REMOVE+=($php_packages)
-    fi
 
-    # Verifica scripts de ajuda
-    local helper_scripts=("laravel-new" "laravel-remove" "laravel-list" "db-backup" "laravel-php-switch")
-    for script in "${helper_scripts[@]}"; do
+    # Lista de scripts de ajuda potenciais
+    local potential_scripts=(
+        laravel-new laravel-remove laravel-list db-backup laravel-php-switch
+    )
+    for script in "${potential_scripts[@]}"; do
         if [ -f "$SCRIPTS_DIR/$script" ]; then
-            SCRIPTS_TO_REMOVE+=("$SCRIPTS_DIR/$script")
+            scripts_to_remove+=("$SCRIPTS_DIR/$script")
         fi
     done
 
-    # Verifica ficheiros de configuração do Nginx
-    local nginx_files=("/etc/nginx/sites-enabled/_dashboard" "/etc/nginx/sites-enabled/phpmyadmin" "/etc/nginx/sites-available/_dashboard" "/etc/nginx/sites-available/phpmyadmin")
-    for file in "${nginx_files[@]}"; do
-        if [ -L "$file" ] || [ -f "$file" ]; then # Verifica se é ficheiro ou link simbólico
-            NGINX_FILES_TO_REMOVE+=("$file")
+    # Ficheiros do Nginx
+    for site in _dashboard phpmyadmin; do
+        if [ -f "/etc/nginx/sites-enabled/$site" ]; then
+            nginx_files_to_remove+=("/etc/nginx/sites-enabled/$site")
+        fi
+        if [ -f "/etc/nginx/sites-available/$site" ]; then
+            nginx_files_to_remove+=("/etc/nginx/sites-available/$site")
         fi
     done
 
-    # Verifica entradas no ficheiro hosts
-    if grep -q "pma.test" /etc/hosts; then HOSTS_ENTRIES_TO_REMOVE+=("pma.test"); fi
-    if grep -q "projetos.test" /etc/hosts; then HOSTS_ENTRIES_TO_REMOVE+=("projetos.test"); fi
+    # Entradas do Hosts
+    if grep -q "pma.test" /etc/hosts; then hosts_entries_to_remove+=("pma.test"); fi
+    if grep -q "projetos.test" /etc/hosts; then hosts_entries_to_remove+=("projetos.test"); fi
 
-    # Verifica o cronjob
-    if (crontab -l -u "$USER_NAME" 2>/dev/null | grep -q 'db-backup'); then
-        CRONJOB_EXISTS=true
-    fi
-
-    # Verifica a configuração do shell
+    # Cronjob
+    if crontab -l -u "$USER_NAME" 2>/dev/null | grep -q 'db-backup'; then cronjob_exists=true; fi
+    
+    # Configuração do Shell
     for rcfile in "$USER_HOME/.bashrc" "$USER_HOME/.zshrc"; do
         if [ -f "$rcfile" ] && grep -q '# Laravel Dev Box PATH' "$rcfile"; then
-            SHELL_CONFIG_EXISTS=true
+            shell_config_exists=true
             break
         fi
     done
+
+    # Ficheiros de configuração
+    if [ -d "$USER_HOME/.config/devbox" ]; then
+        config_files_to_remove+=("$USER_HOME/.config/devbox")
+    fi
 }
 
-# Mostra o resumo e pede confirmação
+
+# Mostra um resumo e pede confirmação
 show_summary_and_confirm() {
     clear
-    warning "Este script irá remover o ambiente Laravel Dev Box do seu sistema."
+    local items_found=false
+    warning "Este script irá remover os seguintes componentes do Laravel Dev Box:"
     echo ""
-    info "A verificar os componentes instalados..."
 
-    gather_items_to_remove
-
-    echo "--------------------------------------------------"
-    echo "            RESUMO DA DESINSTALAÇÃO"
-    echo "--------------------------------------------------"
-
-    # Exibe os itens encontrados
-    if [ ${#PACKAGES_TO_REMOVE[@]} -gt 0 ]; then
-        info "Pacotes de software a serem removidos:"
-        printf "  - %s\n" "${PACKAGES_TO_REMOVE[@]}"
+    if [ ${#packages_to_remove[@]} -gt 0 ]; then
+        echo "  - Pacotes de Software:"
+        for pkg in "${packages_to_remove[@]}"; do echo "    - $pkg"; done
+        items_found=true
+    fi
+    if [ ${#scripts_to_remove[@]} -gt 0 ]; then
+        echo "  - Scripts de Ajuda:"
+        for script in "${scripts_to_remove[@]}"; do echo "    - $(basename "$script")"; done
+        items_found=true
+    fi
+    if [ ${#nginx_files_to_remove[@]} -gt 0 ]; then
+        echo "  - Ficheiros do Nginx:"
+        for file in "${nginx_files_to_remove[@]}"; do echo "    - $file"; done
+        items_found=true
+    fi
+    if [ ${#hosts_entries_to_remove[@]} -gt 0 ]; then
+        echo "  - Entradas no Ficheiro Hosts:"
+        for entry in "${hosts_entries_to_remove[@]}"; do echo "    - $entry"; done
+        items_found=true
+    fi
+    if [ "$cronjob_exists" = true ]; then echo "  - Agendamento de Backup (cronjob)"; items_found=true; fi
+    if [ "$shell_config_exists" = true ]; then echo "  - Configuração do PATH no seu shell (.bashrc/.zshrc)"; items_found=true; fi
+    if [ ${#config_files_to_remove[@]} -gt 0 ]; then
+        echo "  - Ficheiros de Configuração:"
+        for item in "${config_files_to_remove[@]}"; do echo "    - $item"; done
+        items_found=true
     fi
 
-    if [ ${#SCRIPTS_TO_REMOVE[@]} -gt 0 ]; then
-        info "Scripts de ajuda a serem removidos:"
-        printf "  - %s\n" "${SCRIPTS_TO_REMOVE[@]}"
-    fi
-
-    if [ ${#NGINX_FILES_TO_REMOVE[@]} -gt 0 ] || [ ${#HOSTS_ENTRIES_TO_REMOVE[@]} -gt 0 ]; then
-        info "Configurações de Nginx e Hosts a serem removidas:"
-        printf "  - Ficheiro: %s\n" "${NGINX_FILES_TO_REMOVE[@]}"
-        printf "  - Entrada em /etc/hosts: %s\n" "${HOSTS_ENTRIES_TO_REMOVE[@]}"
-    fi
-
-    if $CRONJOB_EXISTS; then
-        info "Agendamento de Tarefas (Cron):"
-        echo "  - O agendamento de backup será removido."
-    fi
-
-    if $SHELL_CONFIG_EXISTS; then
-        info "Configuração do Shell:"
-        echo "  - As entradas do PATH serão removidas do(s) seu(s) ficheiro(s) de configuração."
-    fi
-
-    if [ ${#PACKAGES_TO_REMOVE[@]} -eq 0 ] && [ ${#SCRIPTS_TO_REMOVE[@]} -eq 0 ] && [ ${#NGINX_FILES_TO_REMOVE[@]} -eq 0 ] && ! $CRONJOB_EXISTS && ! $SHELL_CONFIG_EXISTS; then
-        echo "--------------------------------------------------"
-        success "✔ Nenhum componente do Laravel Dev Box foi encontrado. O sistema está limpo."
+    if [ "$items_found" = false ]; then
+        success "✅ Nenhum componente do Laravel Dev Box encontrado. O sistema está limpo."
         exit 0
     fi
-    echo "--------------------------------------------------"
 
-    read -p "Tem a certeza de que deseja remover permanentemente os itens listados acima? (s/N): " -n 1 -r
+    echo ""
+    read -p "Tem a certeza de que deseja remover todos os itens listados? (s/N): " -n 1 -r
     echo
     if [[ ! $REPLY =~ ^[Ss]$ ]]; then
         echo "❌ Desinstalação cancelada."
@@ -144,76 +139,84 @@ show_summary_and_confirm() {
     fi
 }
 
-
 # Remove os virtual hosts do Nginx
 remove_nginx_sites() {
-    if [ ${#NGINX_FILES_TO_REMOVE[@]} -gt 0 ] || [ ${#HOSTS_ENTRIES_TO_REMOVE[@]} -gt 0 ]; then
-        info "Removendo configurações do Nginx e do ficheiro hosts..."
-        rm -f "${NGINX_FILES_TO_REMOVE[@]}"
-        for entry in "${HOSTS_ENTRIES_TO_REMOVE[@]}"; do
+    if [ ${#nginx_files_to_remove[@]} -gt 0 ] || [ ${#hosts_entries_to_remove[@]} -gt 0 ]; then
+        info "Removendo configurações do Nginx e entradas do hosts..."
+        for file in "${nginx_files_to_remove[@]}"; do
+            rm -f "$file"
+        done
+        for entry in "${hosts_entries_to_remove[@]}"; do
             sed -i "/$entry/d" /etc/hosts
         done
         warning "As configurações de projetos individuais em /etc/nginx/sites-available não foram tocadas."
         nginx -t && systemctl reload nginx
-        success "Configurações do Nginx removidas."
+        success "Configurações do Nginx e do hosts removidas."
     fi
 }
 
 # Remove o agendamento de backup do cron
 remove_cronjob() {
-    if $CRONJOB_EXISTS; then
+    if [ "$cronjob_exists" = true ]; then
         info "Removendo agendamento de backup do cron..."
-        (crontab -l -u "$USER_NAME" 2>/dev/null | grep -v 'db-backup' | crontab -u "$USER_NAME" -) || true
+        crontab -l -u "$USER_NAME" | grep -v 'db-backup' | crontab -u "$USER_NAME" -
         success "Agendamento do cron removido."
     fi
 }
 
 # Remove os scripts de ajuda
 remove_helper_scripts() {
-    if [ ${#SCRIPTS_TO_REMOVE[@]} -gt 0 ]; then
+    if [ ${#scripts_to_remove[@]} -gt 0 ]; then
         info "Removendo scripts de ajuda..."
-        rm -f "${SCRIPTS_TO_REMOVE[@]}"
+        for script in "${scripts_to_remove[@]}"; do
+            rm -f "$script"
+        done
         success "Scripts de ajuda removidos."
     fi
 }
 
 # Limpa o arquivo de configuração do shell
 clean_shell_config() {
-    if $SHELL_CONFIG_EXISTS; then
+    if [ "$shell_config_exists" = true ]; then
         info "Limpando configurações do shell..."
         for rcfile in "$USER_HOME/.bashrc" "$USER_HOME/.zshrc"; do
             if [ -f "$rcfile" ]; then
-                sed -i '/# Laravel Dev Box PATH/,+2d' "$rcfile"
+                sed -i '/# Laravel Dev Box PATH/,+1d' "$rcfile"
             fi
         done
         success "Configurações do shell limpas."
     fi
 }
 
+# Remove ficheiros de configuração
+remove_config_files() {
+    if [ ${#config_files_to_remove[@]} -gt 0 ]; then
+        info "Removendo ficheiros de configuração..."
+        for item in "${config_files_to_remove[@]}"; do
+            rm -rf "$item"
+        done
+        success "Ficheiros de configuração removidos."
+    fi
+}
+
 # Remove pacotes de software instalados pelo script
 remove_packages() {
-    if [ ${#PACKAGES_TO_REMOVE[@]} -gt 0 ]; then
+    if [ ${#packages_to_remove[@]} -gt 0 ]; then
         info "Removendo pacotes de software..."
-        apt purge --auto-remove -y "${PACKAGES_TO_REMOVE[@]}"
+        apt-get purge -y "${packages_to_remove[@]}"
+        apt-get autoremove -y
         success "Pacotes removidos."
     fi
 }
 
-
 # Remove repositórios de software
 remove_repositories() {
-    info "Removendo repositórios de software..."
-    # Remove o PPA do PHP se existir
-    if grep -q -R "^deb .*ondrej/php" /etc/apt/sources.list.d/ 2>/dev/null; then
+    info "Removendo repositórios PPA..."
+    if [ -f /etc/apt/sources.list.d/ondrej-ubuntu-php-*.list ]; then
         add-apt-repository --remove -y ppa:ondrej/php > /dev/null 2>&1 || true
     fi
-
-    # Remove o repositório do pgAdmin4 se existir
-    rm -f /etc/apt/sources.list.d/pgadmin4.list /usr/share/keyrings/packages-pgadmin-org.gpg
-
-    # Remove o repositório do NodeSource se existir
+    rm -f /etc/apt/sources.list.d/pgadmin4.list
     rm -f /etc/apt/sources.list.d/nodesource.list
-
     apt-get update
     success "Repositórios removidos."
 }
@@ -222,7 +225,7 @@ remove_repositories() {
 remove_data_dirs() {
     info "Remoção de diretórios de dados do usuário..."
     warning "O script NÃO removerá diretórios com seus dados por padrão."
-
+    
     for dir in "$USER_HOME/Projetos" "$USER_HOME/logs"; do
         if [ -d "$dir" ]; then
             read -p "Deseja remover o diretório '$dir' e todo o seu conteúdo? (s/N): " -n 1 -r
@@ -240,13 +243,15 @@ remove_data_dirs() {
 # --- Função Principal (Main) ---
 main() {
     if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root."; fi
-
+    
+    gather_items_to_remove
     show_summary_and_confirm
-
+    
     remove_nginx_sites
     remove_cronjob
     remove_helper_scripts
     clean_shell_config
+    remove_config_files
     remove_repositories
     remove_packages
     remove_data_dirs
