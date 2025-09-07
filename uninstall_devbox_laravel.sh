@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box Uninstaller
-# Versão: 1.8 (Adiciona deteção de versões do PHP e remoção do Mailpit)
+# Versão: 1.9 (Melhora a remoção do Mailpit)
 #
 # Este script remove o ambiente e as ferramentas instaladas pelo
 # script install_devbox.sh.
@@ -28,7 +28,7 @@ hosts_entries_to_remove=()
 cronjob_exists=false
 shell_config_exists=false
 config_files_to_remove=()
-other_files_to_remove=()
+mailpit_installed=false
 
 # --- Funções de Log ---
 info() { echo -e "${YELLOW}➜ $1${NC}"; }
@@ -44,13 +44,11 @@ gather_items_to_remove() {
         phpmyadmin pgadmin4-web redis-server nodejs build-essential
     )
     # Adiciona dinamicamente as versões do PHP instaladas
-    # Isto encontra pacotes como php8.3-fpm, php8.2-cli, etc.
     installed_php_packages=$(dpkg-query -W -f='${Package}\n' 'php*' 2>/dev/null | grep -E 'php[0-9]\.[0-9]')
     potential_packages+=($installed_php_packages)
 
     for pkg in "${potential_packages[@]}"; do
         if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
-            # Adiciona apenas uma vez à lista
             if [[ ! " ${packages_to_remove[@]} " =~ " ${pkg} " ]]; then
                 packages_to_remove+=("$pkg")
             fi
@@ -92,15 +90,12 @@ gather_items_to_remove() {
         fi
     done
 
-    # Ficheiros de configuração e outros
+    # Ficheiros de configuração e Mailpit
     if [ -d "$USER_HOME/.config/devbox" ]; then
         config_files_to_remove+=("$USER_HOME/.config/devbox")
     fi
-    if [ -f "/usr/local/bin/mailpit" ]; then
-        other_files_to_remove+=("/usr/local/bin/mailpit")
-    fi
-    if [ -f "/etc/systemd/system/mailpit.service" ]; then
-        other_files_to_remove+=("/etc/systemd/system/mailpit.service")
+    if [ -f "/usr/local/bin/mailpit" ] || [ -f "/etc/systemd/system/mailpit.service" ]; then
+        mailpit_installed=true
     fi
 }
 
@@ -122,14 +117,10 @@ show_summary_and_confirm() {
         for script in "${scripts_to_remove[@]}"; do echo "    - $(basename "$script")"; done
         items_found=true
     fi
+    if [ "$mailpit_installed" = true ]; then echo "  - Aplicação Mailpit e serviço"; items_found=true; fi
     if [ ${#nginx_files_to_remove[@]} -gt 0 ]; then
         echo "  - Ficheiros do Nginx:"
         for file in "${nginx_files_to_remove[@]}"; do echo "    - $file"; done
-        items_found=true
-    fi
-     if [ ${#other_files_to_remove[@]} -gt 0 ]; then
-        echo "  - Outros Ficheiros:"
-        for file in "${other_files_to_remove[@]}"; do echo "    - $file"; done
         items_found=true
     fi
     if [ ${#hosts_entries_to_remove[@]} -gt 0 ]; then
@@ -209,7 +200,7 @@ clean_shell_config() {
 }
 
 # Remove ficheiros de configuração e outros
-remove_other_files() {
+remove_config_files() {
     if [ ${#config_files_to_remove[@]} -gt 0 ]; then
         info "Removendo ficheiros de configuração..."
         for item in "${config_files_to_remove[@]}"; do
@@ -217,18 +208,23 @@ remove_other_files() {
         done
         success "Ficheiros de configuração removidos."
     fi
+}
 
-    if [ ${#other_files_to_remove[@]} -gt 0 ]; then
-        info "Removendo outros ficheiros (Mailpit, etc.)..."
-        if systemctl list-unit-files | grep -q mailpit.service; then
-            systemctl stop mailpit || true
-            systemctl disable mailpit || true
+# Remove o Mailpit
+remove_mailpit() {
+    if [ "$mailpit_installed" = true ]; then
+        info "Removendo Mailpit..."
+        if systemctl is-active --quiet mailpit; then
+            systemctl stop mailpit
+            success "Serviço Mailpit parado."
         fi
-        for file in "${other_files_to_remove[@]}"; do
-            rm -f "$file"
-        done
+        if systemctl is-enabled --quiet mailpit; then
+            systemctl disable mailpit
+            success "Serviço Mailpit desativado."
+        fi
+        rm -f /usr/local/bin/mailpit /etc/systemd/system/mailpit.service
         systemctl daemon-reload
-        success "Outros ficheiros removidos."
+        success "Mailpit removido com sucesso."
     fi
 }
 
@@ -236,10 +232,6 @@ remove_other_files() {
 remove_packages() {
     if [ ${#packages_to_remove[@]} -gt 0 ]; then
         info "Removendo pacotes de software..."
-        # Adiciona mailpit aqui para garantir que é purgado se for um pacote apt
-        if dpkg-query -W -f='${Status}' "mailpit" 2>/dev/null | grep -q "ok installed"; then
-             packages_to_remove+=("mailpit")
-        fi
         apt-get purge -y "${packages_to_remove[@]}"
         apt-get autoremove -y
         success "Pacotes removidos."
@@ -288,7 +280,8 @@ main() {
     remove_cronjob
     remove_helper_scripts
     clean_shell_config
-    remove_other_files
+    remove_config_files
+    remove_mailpit
     remove_repositories
     remove_packages
     remove_data_dirs
