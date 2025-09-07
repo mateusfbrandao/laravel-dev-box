@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 7.1 (Para o serviço do Mailpit antes de o instalar)
+# Versão: 9.0 (parametro para usuario escolher o diretório de projetos)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -21,6 +21,7 @@ NON_INTERACTIVE=false
 INSTALL_REDIS=false
 INSTALL_NODEJS=false
 PHP_VERSIONS_TO_INSTALL=()
+PROJECTS_DIR_INPUT=""
 
 # --- Funções de Log ---
 info() { echo -e "${YELLOW}➜ $1${NC}"; }
@@ -35,13 +36,14 @@ show_help() {
     echo "Uso: sudo ./install_devbox.sh [OPÇÕES]"
     echo ""
     echo "Opções para execução não interativa:"
-    echo "  -y, --yes          Executa o script sem pedir confirmação."
-    echo "  --php=<versões>    Define a(s) versão(ões) do PHP (ex: '8.3' ou '8.3,8.2'). A primeira será a padrão."
-    echo "  --db=<nome>        Define o banco de dados (mariadb, mysql, postgres)."
-    echo "  --password=<senha> Define a senha para o usuário root/postgres."
-    echo "  --redis            Instala o Redis Server e a extensão PHP."
-    echo "  --node             Instala o NodeJS (versão LTS) via NodeSource."
-    echo "  --help             Mostra esta mensagem de ajuda."
+    echo "  -y, --yes               Executa o script sem pedir confirmação."
+    echo "  --php=<versões>         Define a(s) versão(ões) do PHP (ex: '8.3' ou '8.3,8.2'). A primeira será a padrão."
+    echo "  --db=<nome>             Define o banco de dados (mariadb, mysql, postgres)."
+    echo "  --password=<senha>      Define a senha para o usuário root/postgres."
+    echo "  --projects-dir=<caminho> Define o diretório de projetos (ex: /home/user/Projetos)."
+    echo "  --redis                 Instala o Redis Server e a extensão PHP."
+    echo "  --node                  Instala o NodeJS (versão LTS) via NodeSource."
+    echo "  --help                  Mostra esta mensagem de ajuda."
     exit 0
 }
 
@@ -63,6 +65,7 @@ parse_arguments() {
                 else error "Valor inválido para --db. Use 'mariadb', 'mysql' ou 'postgres'."; fi
                 ;;
             --password=*) DB_ROOT_PASS="${arg#*=}" ;;
+            --projects-dir=*) PROJECTS_DIR_INPUT="${arg#*=}" ;;
             --redis) INSTALL_REDIS=true ;;
             --node) INSTALL_NODEJS=true ;;
             -y|--yes) NON_INTERACTIVE=true ;;
@@ -73,7 +76,7 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v7.1"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v9.0"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
@@ -82,7 +85,7 @@ show_intro_and_confirm() {
     echo "  - Redis (Opcional)"
     echo "  - Ferramentas: laravel-new, laravel-remove, laravel-list, laravel-php-switch"
     echo "--------------------------------------------------"
-    
+
     if [ "$NON_INTERACTIVE" = true ]; then
         info "Executando em modo não interativo."
         return
@@ -98,6 +101,8 @@ show_intro_and_confirm() {
 
 # Coleta as preferências do usuário
 get_user_preferences() {
+    USER_HOME=$(getent passwd "${SUDO_USER:-$(whoami)}" | cut -d: -f6)
+
     if [ "$NON_INTERACTIVE" = true ]; then
         if [ ${#PHP_VERSIONS_TO_INSTALL[@]} -eq 0 ]; then
             PHP_VERSIONS_TO_INSTALL=("8.3")
@@ -105,6 +110,7 @@ get_user_preferences() {
         PHP_VERSION=${PHP_VERSIONS_TO_INSTALL[0]}
         DB_CHOICE=${DB_CHOICE:-1}
         DB_ROOT_PASS=${DB_ROOT_PASS:-root}
+        PROJECTS_DIR_INPUT=${PROJECTS_DIR_INPUT:-"$USER_HOME/Projetos"}
         info "Usando configurações do modo não interativo."
         return
     fi
@@ -120,7 +126,7 @@ get_user_preferences() {
     read -sp "Digite uma senha para o usuário 'root'/'postgres' do banco de dados [Padrão: root]: " DB_ROOT_PASS
     echo
     DB_ROOT_PASS=${DB_ROOT_PASS:-root}
-    
+
     read -p "Deseja instalar o Redis para cache/filas? (s/N): " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Ss]$ ]]; then
@@ -132,6 +138,9 @@ get_user_preferences() {
     if [[ $REPLY =~ ^[Ss]$ ]]; then
         INSTALL_NODEJS=true
     fi
+
+    read -p "Qual é o caminho completo para a sua pasta de projetos? [Padrão: $USER_HOME/Projetos]: " PROJECTS_DIR_INPUT
+    PROJECTS_DIR_INPUT=${PROJECTS_DIR_INPUT:-"$USER_HOME/Projetos"}
 }
 
 # Define variáveis de configuração
@@ -139,7 +148,7 @@ setup_variables() {
     USER_NAME=${SUDO_USER:-$(whoami)}
     USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
     CONFIG_DIR="$USER_HOME/.config/devbox"
-    PROJECTS_DIR="$USER_HOME/Projetos"
+    PROJECTS_DIR="$PROJECTS_DIR_INPUT"
     SCRIPTS_DIR="$USER_HOME/.local/bin"
     BACKUP_DIR="$PROJECTS_DIR/Backups/DB"
     SERVER_IP=$(hostname -I | awk '{print $1}')
@@ -155,18 +164,21 @@ setup_variables() {
     fi
 }
 
-# Salva a configuração da base de dados para ser usada pelos scripts de ajuda
+# Salva a configuração para ser usada pelos scripts de ajuda
 save_devbox_config() {
-    info "Salvando configuração da base de dados..."
+    info "Salvando configurações..."
     sudo -u "$USER_NAME" mkdir -p "$CONFIG_DIR"
-    
-    # Guarda as credenciais sem aspas para evitar problemas de parsing
+
     sudo -u "$USER_NAME" tee "$CONFIG_DIR/db.conf" > /dev/null << EOF
 DB_CONNECTION=${DB_TYPE}
 DB_USERNAME=${USER_NAME}
 DB_PASSWORD=${DB_ROOT_PASS}
 EOF
-    success "Configuração salva em $CONFIG_DIR/db.conf."
+
+    sudo -u "$USER_NAME" tee "$CONFIG_DIR/paths.conf" > /dev/null << EOF
+PROJECTS_DIR="${PROJECTS_DIR}"
+EOF
+    success "Configurações salvas em $CONFIG_DIR."
 }
 
 # Prepara o sistema
@@ -195,12 +207,10 @@ initial_system_setup() {
     else
         success "Repositório PPA do PHP (ppa:ondrej/php) já existe."
     fi
-    
-    # Adiciona o repositório do Node.js se o utilizador optou por isso e se não existir
+
     if [ "$INSTALL_NODEJS" = true ]; then
         if [ ! -f /etc/apt/sources.list.d/nodesource.list ]; then
             info "Adicionando o repositório do NodeSource para NodeJS 20.x (LTS)..."
-            # Garante que o curl está instalado para esta etapa
             if ! dpkg-query -W -f='${Status}' curl 2>/dev/null | grep -q "ok installed"; then
                 apt-get install -y curl
             fi
@@ -210,11 +220,11 @@ initial_system_setup() {
             success "Repositório do NodeSource para NodeJS já existe."
         fi
     fi
-    
+
     apt-get update
 
     info "Criando diretórios de trabalho..."
-    sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR/PHP" "$SCRIPTS_DIR" "$BACKUP_DIR" "$LOG_DIR" "$CONFIG_DIR"
+    sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR" "$SCRIPTS_DIR" "$BACKUP_DIR" "$LOG_DIR" "$CONFIG_DIR"
     success "Diretórios criados."
 }
 
@@ -232,7 +242,6 @@ install_packages() {
         PACKAGES+=("nodejs" "build-essential")
     fi
 
-    # Adiciona pacotes para todas as versões do PHP
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do
         PACKAGES+=(
             "php$version-fpm" "php$version-cli" "php$version-curl" "php$version-mbstring"
@@ -243,11 +252,9 @@ install_packages() {
         if [ "$INSTALL_REDIS" = true ]; then PACKAGES+=("php$version-redis"); fi
     done
 
-    # pgAdmin precisa do Apache
     if [ "$DB_CHOICE" = "3" ]; then PACKAGES+=("apache2"); fi
 
     packages_to_install=()
-    # Verifica cada pacote da lista (incluindo o servidor de BD) e só adiciona para instalação se não estiver presente.
     for pkg in "${PACKAGES[@]}"; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
             packages_to_install+=("$pkg")
@@ -267,11 +274,8 @@ install_packages() {
 configure_php_fpm() {
     info "Configurando o PHP-FPM para ser executado como '$USER_NAME'..."
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do
-        # Altera o utilizador e o grupo no pool de configuração do FPM
         sed -i "s#^user = .*#user = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
         sed -i "s#^group = .*#group = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
-        
-        # Define o dono e o grupo do socket para permitir a comunicação com o Nginx
         sed -i "s#^;*listen.owner = .*#listen.owner = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
         sed -i "s#^;*listen.group = .*#listen.group = www-data#g" /etc/php/"$version"/fpm/pool.d/www.conf
         sed -i "s#^;*listen.mode = .*#listen.mode = 0660#g" /etc/php/"$version"/fpm/pool.d/www.conf
@@ -284,12 +288,10 @@ configure_database() {
     info "Configurando o $DB_NAME..."
     if [ "$DB_CHOICE" = "3" ]; then
         sudo -u postgres psql -c "ALTER USER postgres WITH PASSWORD '$DB_ROOT_PASS';"
-        # Cria um utilizador com o mesmo nome que o utilizador do sistema
         if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='$USER_NAME'" | grep -q 1; then
             sudo -u postgres psql -c "CREATE USER \"$USER_NAME\" WITH PASSWORD '$DB_ROOT_PASS' CREATEDB;"
         fi
     else
-        # Configura o root e cria um utilizador para o sistema
         sudo mysql --user=root <<_EOF_
 ALTER USER 'root'@'localhost' IDENTIFIED BY '${DB_ROOT_PASS}';
 DELETE FROM mysql.user WHERE User='';
@@ -313,20 +315,25 @@ if [ -z "$PROJECT_NAME" ]; then echo "❌ Uso: laravel-new <nome-do-projeto>"; e
 
 USER_NAME=$(whoami)
 USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
-PROJECT_DIR="$USER_HOME/Projetos/PHP/$PROJECT_NAME"
-DOMAIN="$PROJECT_NAME.test"
-CONFIG_FILE="$USER_HOME/.config/devbox/db.conf"
+DB_CONFIG_FILE="$USER_HOME/.config/devbox/db.conf"
+PATHS_CONFIG_FILE="$USER_HOME/.config/devbox/paths.conf"
 
-if [ -d "$PROJECT_DIR" ]; then echo "❌ O projeto '$PROJECT_NAME' já existe."; exit 1; fi
-if [ ! -f "$CONFIG_FILE" ]; then
-    echo "❌ Ficheiro de configuração '$CONFIG_FILE' não encontrado." >&2
+if [ ! -f "$DB_CONFIG_FILE" ] || [ ! -f "$PATHS_CONFIG_FILE" ]; then
+    echo "❌ Ficheiros de configuração não encontrados. Execute o script de instalação." >&2
     exit 1
 fi
 
-source "$CONFIG_FILE"
+source "$DB_CONFIG_FILE"
+source "$PATHS_CONFIG_FILE"
+
+PROJECT_DIR="$PROJECTS_DIR/$PROJECT_NAME"
+DOMAIN="$PROJECT_NAME.test"
+
+if [ -d "$PROJECT_DIR" ]; then echo "❌ O projeto '$PROJECT_NAME' já existe."; exit 1; fi
 
 echo "🚀 Criando projeto Laravel '$PROJECT_NAME'..."
-cd "$USER_HOME/Projetos/PHP"
+mkdir -p "$PROJECTS_DIR"
+cd "$PROJECTS_DIR"
 composer create-project laravel/laravel "$PROJECT_NAME" --quiet
 
 echo "⚙️  Configurando a base de dados..."
@@ -390,9 +397,16 @@ EOF
     # Script laravel-remove
     sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/laravel-remove" > /dev/null << 'EOF'
 #!/bin/bash
-PROJECT_NAME=$1; USER_NAME=$(whoami); USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+PROJECT_NAME=$1
 if [ -z "$PROJECT_NAME" ]; then echo "❌ Uso: laravel-remove <nome>"; exit 1; fi
-PROJECT_DIR="$USER_HOME/Projetos/PHP/$PROJECT_NAME"; DOMAIN="$PROJECT_NAME.test"
+
+USER_NAME=$(whoami)
+USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+PATHS_CONFIG_FILE="$USER_HOME/.config/devbox/paths.conf"
+if [ -f "$PATHS_CONFIG_FILE" ]; then source "$PATHS_CONFIG_FILE"; else PROJECTS_DIR="$USER_HOME/Projetos"; fi
+
+PROJECT_DIR="$PROJECTS_DIR/$PROJECT_NAME"
+DOMAIN="$PROJECT_NAME.test"
 echo "🔥 Removendo o projeto: $PROJECT_NAME..."; sudo rm -f "/etc/nginx/sites-enabled/$PROJECT_NAME"
 sudo rm -f "/etc/nginx/sites-available/$PROJECT_NAME"; sudo sed -i "/$DOMAIN/d" /etc/hosts
 sudo nginx -t && sudo systemctl reload nginx; echo "✅ Configurações de Nginx e hosts removidas."
@@ -402,8 +416,11 @@ EOF
     # Script laravel-list
     sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/laravel-list" > /dev/null << 'EOF'
 #!/bin/bash
-USER_NAME=$(whoami); USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
-PROJECTS_DIR="$USER_HOME/Projetos/PHP"
+USER_NAME=$(whoami)
+USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+PATHS_CONFIG_FILE="$USER_HOME/.config/devbox/paths.conf"
+if [ -f "$PATHS_CONFIG_FILE" ]; then source "$PATHS_CONFIG_FILE"; else PROJECTS_DIR="$USER_HOME/Projetos"; fi
+
 echo "📁 Projetos Laravel em '$PROJECTS_DIR':"
 for dir in "$PROJECTS_DIR"/*/; do
     if [ -f "${dir}artisan" ]; then echo "✅ $(basename "$dir") → https://$(basename "$dir").test"; fi
@@ -457,24 +474,15 @@ install_additional_tools() {
         apt-get update; apt-get install -y pgadmin4-web; configure_pgadmin
     else
         info "Instalando e configurando o phpMyAdmin..."
-        # Limpa instalações anteriores para garantir que o processo seja idempotente
         rm -f phpmyadmin.zip
         rm -rf /usr/share/phpmyadmin /usr/share/phpMyAdmin-*-all-languages
-        
-        # Instala a versão mais recente
         wget -qO phpmyadmin.zip https://files.phpmyadmin.net/phpMyAdmin/5.2.2/phpMyAdmin-5.2.2-all-languages.zip
         unzip -q phpmyadmin.zip -d /usr/share; mv /usr/share/phpMyAdmin-5.2.2-all-languages /usr/share/phpmyadmin; rm phpmyadmin.zip
-        
-        # Cria a configuração básica com a chave de criptografia correta
         BLOWFISH_SECRET=$(openssl rand -hex 16)
         cp /usr/share/phpmyadmin/config.sample.inc.php /usr/share/phpmyadmin/config.inc.php
         sed -i "s#\['blowfish_secret'\] = ''#\['blowfish_secret'\] = '$BLOWFISH_SECRET'#" /usr/share/phpmyadmin/config.inc.php
-        
-        # Cria o diretório temporário e define as permissões corretas
         mkdir -p /usr/share/phpmyadmin/tmp
         chown -R "$USER_NAME":"$USER_NAME" /usr/share/phpmyadmin/tmp
-        
-        # Cria a base de dados e o utilizador para o armazenamento de configuração
         PMA_PASS=$(openssl rand -hex 16)
         mysql -u root -p"${DB_ROOT_PASS}" <<_EOF_
 CREATE USER IF NOT EXISTS 'pma'@'localhost' IDENTIFIED BY '${PMA_PASS}';
@@ -483,12 +491,7 @@ GRANT ALL PRIVILEGES ON phpmyadmin.* TO 'pma'@'localhost';
 FLUSH PRIVILEGES;
 _EOF_
         mysql -u root -p"${DB_ROOT_PASS}" phpmyadmin < /usr/share/phpmyadmin/sql/create_tables.sql
-
-        # Adiciona a configuração avançada ao ficheiro de configuração
         tee -a "/usr/share/phpmyadmin/config.inc.php" > /dev/null << EOFF
-/*
- * Configuração avançada e diretório temporário
- */
 \$cfg['TempDir'] = '/usr/share/phpmyadmin/tmp';
 \$cfg['Servers'][\$i]['controluser'] = 'pma';
 \$cfg['Servers'][\$i]['controlpass'] = '${PMA_PASS}';
@@ -513,8 +516,6 @@ _EOF_
 \$cfg['Servers'][\$i]['designer_settings'] = 'pma__designer_settings';
 \$cfg['Servers'][\$i]['export_templates'] = 'pma__export_templates';
 EOFF
-        
-        # Configura o Nginx
         tee "/etc/nginx/sites-available/phpmyadmin" > /dev/null << EOF
 server { listen 80; server_name pma.test; root /usr/share/phpmyadmin; index index.php;
 location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock; }}
@@ -525,22 +526,19 @@ EOF
     fi
 
     info "Instalando Dashboard, mkcert e Mailpit..."
-    sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR/PHP/_dashboard/public"
-    sudo -u "$USER_NAME" tee "$PROJECTS_DIR/PHP/_dashboard/public/index.php" > /dev/null << 'EOF'
-<?php $userHome = posix_getpwuid(posix_getuid())['dir']; $projectsDir = $userHome . '/Projetos/PHP'; $projects = []; if (is_dir($projectsDir)) { foreach (scandir($projectsDir) as $item) { $path = $projectsDir . '/' . $item; if ($item[0] !== '.' && is_dir($path) && file_exists($path . '/artisan')) { $projects[] = ['name' => $item, 'url' => "https://{$item}.test"]; } } } ?>
-<!DOCTYPE html><html lang="pt-br"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Dashboard</title><style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;background:#f8f9fa;color:#343a40;max-width:800px;margin:2rem auto;padding:2rem;border-radius:.5rem;box-shadow:0 0 10px rgba(0,0,0,.05)}h1{color:#0d6efd}ul{list-style:none;padding:0}li{background:white;border:1px solid #dee2e6;padding:1rem;margin-bottom:1rem;border-radius:.3rem;display:flex;justify-content:space-between;align-items:center}a{text-decoration:none;font-weight:bold;color:#0d6efd}a:hover{text-decoration:underline}</style></head>
-<body><h1>🚀 Projetos Laravel</h1><ul><?php if(empty($projects)):?><li>Nenhum projeto encontrado. Use <code>laravel-new</code> para criar um.</li><?php else: foreach($projects as $p):?><li><a href="<?=$p['url']?>" target="_blank"><?=$p['name']?></a><span><?=$p['url']?></span></li><?php endforeach; endif;?></ul></body></html>
-EOF
+    sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR/_dashboard/public"
+    DASHBOARD_PHP_CONTENT="<?php \$userHome = posix_getpwuid(posix_getuid())['dir']; \$pathsConfigFile = \$userHome . '/.config/devbox/paths.conf'; \$projectsDir = \$userHome . '/Projetos'; if (file_exists(\$pathsConfigFile)) { \$config = parse_ini_file(\$pathsConfigFile); if (isset(\$config['PROJECTS_DIR'])) { \$projectsDir = \$config['PROJECTS_DIR']; } } \$projects = []; if (is_dir(\$projectsDir)) { foreach (scandir(\$projectsDir) as \$item) { \$path = \$projectsDir . '/' . \$item; if (\$item[0] !== '.' && is_dir(\$path) && file_exists(\$path . '/artisan')) { \$projects[] = ['name' => \$item, 'url' => \"https://{\$item}.test\"]; } } } ?>"
+    sudo -u "$USER_NAME" tee "$PROJECTS_DIR/_dashboard/public/index.php" > /dev/null <<< "${DASHBOARD_PHP_CONTENT}"'<!DOCTYPE html><html lang="pt-br"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Dashboard</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:#f8f9fa;color:#343a40;max-width:800px;margin:2rem auto;padding:2rem;border-radius:.5rem;box-shadow:0 0 10px rgba(0,0,0,.05)}h1{color:#0d6efd}ul{list-style:none;padding:0}li{background:white;border:1px solid #dee2e6;padding:1rem;margin-bottom:1rem;border-radius:.3rem;display:flex;justify-content:space-between;align-items:center}a{text-decoration:none;font-weight:bold;color:#0d6efd}a:hover{text-decoration:underline}</style></head><body><h1>🚀 Projetos Laravel</h1><ul><?php if(empty($projects)):?><li>Nenhum projeto encontrado. Use <code>laravel-new</code> para criar um.</li><?php else: foreach($projects as $p):?><li><a href="<?=$p["url"]?>" target="_blank"><?=$p["name"]?></a><span><?=$p["url"]?></span></li><?php endforeach; endif;?></ul></body></html>'
+
     tee "/etc/nginx/sites-available/_dashboard" > /dev/null << EOF
-server { listen 80; server_name projetos.test; root $PROJECTS_DIR/PHP/_dashboard/public; index index.php;
+server { listen 80; server_name projetos.test; root $PROJECTS_DIR/_dashboard/public; index index.php;
 location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock; }}
 EOF
     ln -sf /etc/nginx/sites-available/_dashboard /etc/nginx/sites-enabled/; grep -q "projetos.test" /etc/hosts || echo "127.0.0.1    projetos.test" | tee -a /etc/hosts > /dev/null
     wget -qO mkcert https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-linux-amd64
     chmod +x mkcert && mv mkcert /usr/local/bin/; sudo -u "$USER_NAME" mkcert -install
-    
+
     info "Instalando Mailpit..."
-    # Para o serviço, caso esteja a ser executado, para evitar o erro "Text file busy"
     if systemctl is-active --quiet mailpit; then
         systemctl stop mailpit
     fi
@@ -597,12 +595,12 @@ finalize_installation() {
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl enable php${version}-fpm > /dev/null; done
     systemctl restart nginx "$DB_SERVICE_NAME"
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl restart php${version}-fpm; done
-    
+
     if [ "$INSTALL_REDIS" = true ]; then
         systemctl enable redis-server > /dev/null
         systemctl restart redis-server
     fi
-    
+
     success "Serviços reiniciados."
 
     RC_FILE="$USER_HOME/.bashrc" && [[ "$(getent passwd "$USER_NAME" | cut -d: -f7)" == *"zsh"* ]] && RC_FILE="$USER_HOME/.zshrc"
@@ -638,7 +636,7 @@ finalize_installation() {
 # --- Função Principal (Main) ---
 main() {
     if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root (sudo)."; fi
-    
+
     local log_user=${SUDO_USER:-$(whoami)}
     local log_home=$(getent passwd "$log_user" | cut -d: -f6)
     LOG_DIR="$log_home/logs"
