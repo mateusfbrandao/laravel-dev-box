@@ -56,7 +56,7 @@ main() {
         echo "ERRO: O diretório '$PROJECT_DIR' não foi encontrado."
         exit 1
     fi
-    
+
     # Define os caminhos relativos ao diretório do projeto
     local GIT_DIR="$PROJECT_DIR/.git"
     local HOOK_DIR="$GIT_DIR/hooks"
