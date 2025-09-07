@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 6.0 (Criação e configuração automática da base de dados)
+# Versão: 7.1 (Para o serviço do Mailpit antes de o instalar)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -73,7 +73,7 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v6.0"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v7.1"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
@@ -160,9 +160,11 @@ save_devbox_config() {
     info "Salvando configuração da base de dados..."
     sudo -u "$USER_NAME" mkdir -p "$CONFIG_DIR"
     
+    # Guarda as credenciais sem aspas para evitar problemas de parsing
     sudo -u "$USER_NAME" tee "$CONFIG_DIR/db.conf" > /dev/null << EOF
 DB_CONNECTION=${DB_TYPE}
-DB_ROOT_PASSWORD='${DB_ROOT_PASS}'
+DB_USERNAME=${USER_NAME}
+DB_PASSWORD=${DB_ROOT_PASS}
 EOF
     success "Configuração salva em $CONFIG_DIR/db.conf."
 }
@@ -281,21 +283,19 @@ configure_php_fpm() {
 configure_database() {
     info "Configurando o $DB_NAME..."
     if [ "$DB_CHOICE" = "3" ]; then
-        # A configuração do PostgreSQL é tipicamente mais simples e pode ser repetida
         sudo -u postgres psql -c "ALTER USER postgres WITH PASSWORD '$DB_ROOT_PASS';"
-    else
-        # Verifica se já conseguimos conectar com a senha fornecida.
-        if mysql -u root -p"${DB_ROOT_PASS}" -e "SELECT 1" &> /dev/null; then
-            success "$DB_NAME já parece estar configurado."
-            return
+        # Cria um utilizador com o mesmo nome que o utilizador do sistema
+        if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='$USER_NAME'" | grep -q 1; then
+            sudo -u postgres psql -c "CREATE USER \"$USER_NAME\" WITH PASSWORD '$DB_ROOT_PASS' CREATEDB;"
         fi
-        
-        info "A tentar a configuração inicial do $DB_NAME (isto é normal numa instalação nova)..."
-        # Executa todos os comandos de configuração de uma só vez para evitar problemas de autenticação
+    else
+        # Configura o root e cria um utilizador para o sistema
         sudo mysql --user=root <<_EOF_
 ALTER USER 'root'@'localhost' IDENTIFIED BY '${DB_ROOT_PASS}';
 DELETE FROM mysql.user WHERE User='';
 DROP DATABASE IF EXISTS test;
+CREATE USER IF NOT EXISTS '${USER_NAME}'@'localhost' IDENTIFIED BY '${DB_ROOT_PASS}';
+GRANT ALL PRIVILEGES ON *.* TO '${USER_NAME}'@'localhost' WITH GRANT OPTION;
 FLUSH PRIVILEGES;
 _EOF_
     fi
@@ -332,23 +332,37 @@ composer create-project laravel/laravel "$PROJECT_NAME" --quiet
 echo "⚙️  Configurando a base de dados..."
 DB_NAME=$(echo "$PROJECT_NAME" | sed 's/[^a-zA-Z0-9_]//g')
 if [ "$DB_CONNECTION" == "pgsql" ]; then
-    export PGPASSWORD=$DB_ROOT_PASSWORD
-    psql -U postgres -c "CREATE DATABASE \"$DB_NAME\";"
+    export PGPASSWORD=$DB_PASSWORD
+    createdb -U "$DB_USERNAME" "$DB_NAME"
     unset PGPASSWORD
 else
-    mysql -u root -p"$DB_ROOT_PASSWORD" -e "CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+    mysql --user="$DB_USERNAME" --password="$DB_PASSWORD" -e "CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
 fi
 
 echo "📝 Atualizando ficheiro .env..."
 cd "$PROJECT_DIR"
-sed -i "s/DB_CONNECTION=sqlite/DB_CONNECTION=$DB_CONNECTION/" .env
-sed -i "s/DB_DATABASE=laravel/DB_DATABASE=$DB_NAME/" .env
-sed -i "s/DB_USERNAME=root/DB_USERNAME=root/" .env
-sed -i "s/DB_PASSWORD=/DB_PASSWORD='$DB_ROOT_PASSWORD'/" .env
-rm -f database/database.sqlite
+cp .env.example .env
 
-sudo chown -R $USER_NAME:$USER_NAME "$PROJECT_DIR"
-sudo chmod -R 755 "$PROJECT_DIR"
+if [ "$DB_CONNECTION" == "pgsql" ]; then DB_PORT=5432; else DB_PORT=3306; fi
+
+awk -v conn="$DB_CONNECTION" \
+    -v host="127.0.0.1" \
+    -v port="$DB_PORT" \
+    -v db="$DB_NAME" \
+    -v user="$DB_USERNAME" \
+    -v pass="$DB_PASSWORD" \
+'
+BEGIN {OFS="="}
+/^(#\s*)?DB_CONNECTION=/    {print "DB_CONNECTION", conn; next}
+/^(#\s*)?DB_HOST=/          {print "DB_HOST", host; next}
+/^(#\s*)?DB_PORT=/          {print "DB_PORT", port; next}
+/^(#\s*)?DB_DATABASE=/      {print "DB_DATABASE", db; next}
+/^(#\s*)?DB_USERNAME=/      {print "DB_USERNAME", user; next}
+/^(#\s*)?DB_PASSWORD=/      {print "DB_PASSWORD", "\"" pass "\""; next}
+{print}
+' .env.example > .env
+
+rm -f database/database.sqlite
 
 echo "⚙️  Configurando Nginx..."
 NGINX_CONF="/etc/nginx/sites-available/$PROJECT_NAME"
@@ -364,7 +378,7 @@ grep -q "$DOMAIN" /etc/hosts || echo "127.0.0.1    $DOMAIN" | sudo tee -a /etc/h
 
 echo "🔒 Gerando certificado HTTPS..."
 mkcert "$DOMAIN"
-sudo sed -i "/listen 80;/a \    listen 443 ssl;\\n    ssl_certificate $PWD/$DOMAIN.pem;\\n    ssl_certificate_key $PWD/$DOMAIN-key.pem;" "$NGINX_CONF"
+sudo sed -i "s|listen 80;|listen 80;\\n    listen 443 ssl;\\n    ssl_certificate $PWD/$DOMAIN.pem;\\n    ssl_certificate_key $PWD/$DOMAIN-key.pem;|" "$NGINX_CONF"
 
 sudo nginx -t && sudo systemctl reload nginx
 php artisan key:generate --quiet
@@ -526,6 +540,10 @@ EOF
     chmod +x mkcert && mv mkcert /usr/local/bin/; sudo -u "$USER_NAME" mkcert -install
     
     info "Instalando Mailpit..."
+    # Para o serviço, caso esteja a ser executado, para evitar o erro "Text file busy"
+    if systemctl is-active --quiet mailpit; then
+        systemctl stop mailpit
+    fi
     bash <(curl -sL https://raw.githubusercontent.com/axllent/mailpit/develop/install.sh) > /dev/null
     tee "/etc/systemd/system/mailpit.service" > /dev/null << 'EOF'
 [Unit]
