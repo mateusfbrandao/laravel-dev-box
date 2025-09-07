@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 9.0 (parametro para usuario escolher o diretório de projetos)
+# Versão: 9.1 (Melhora as instruções finais do script laravel-new)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -76,7 +76,7 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v9.0"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v9.1"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
@@ -85,7 +85,7 @@ show_intro_and_confirm() {
     echo "  - Redis (Opcional)"
     echo "  - Ferramentas: laravel-new, laravel-remove, laravel-list, laravel-php-switch"
     echo "--------------------------------------------------"
-
+    
     if [ "$NON_INTERACTIVE" = true ]; then
         info "Executando em modo não interativo."
         return
@@ -126,7 +126,7 @@ get_user_preferences() {
     read -sp "Digite uma senha para o usuário 'root'/'postgres' do banco de dados [Padrão: root]: " DB_ROOT_PASS
     echo
     DB_ROOT_PASS=${DB_ROOT_PASS:-root}
-
+    
     read -p "Deseja instalar o Redis para cache/filas? (s/N): " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Ss]$ ]]; then
@@ -168,7 +168,7 @@ setup_variables() {
 save_devbox_config() {
     info "Salvando configurações..."
     sudo -u "$USER_NAME" mkdir -p "$CONFIG_DIR"
-
+    
     sudo -u "$USER_NAME" tee "$CONFIG_DIR/db.conf" > /dev/null << EOF
 DB_CONNECTION=${DB_TYPE}
 DB_USERNAME=${USER_NAME}
@@ -207,7 +207,7 @@ initial_system_setup() {
     else
         success "Repositório PPA do PHP (ppa:ondrej/php) já existe."
     fi
-
+    
     if [ "$INSTALL_NODEJS" = true ]; then
         if [ ! -f /etc/apt/sources.list.d/nodesource.list ]; then
             info "Adicionando o repositório do NodeSource para NodeJS 20.x (LTS)..."
@@ -220,7 +220,7 @@ initial_system_setup() {
             success "Repositório do NodeSource para NodeJS já existe."
         fi
     fi
-
+    
     apt-get update
 
     info "Criando diretórios de trabalho..."
@@ -390,9 +390,18 @@ sudo sed -i "s|listen 80;|listen 80;\\n    listen 443 ssl;\\n    ssl_certificate
 sudo nginx -t && sudo systemctl reload nginx
 php artisan key:generate --quiet
 
-echo "✅ Projeto criado! Base de dados '$DB_NAME' pronta."
+echo ""
+echo "✅ Projeto '$PROJECT_NAME' criado com sucesso!"
 echo "   Acesse: https://$DOMAIN"
-echo "   Pode agora executar 'php artisan migrate'."
+echo ""
+echo "   PRÓXIMOS PASSOS:"
+echo "   1. Acesse o diretório do projeto:"
+echo "      cd \"$PROJECT_DIR\""
+echo "   2. Execute as migrações da base de dados:"
+echo "      php artisan migrate"
+echo "   3. Abra no seu editor de código:"
+echo "      code . (ou phpstorm .)"
+
 EOF
     # Script laravel-remove
     sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/laravel-remove" > /dev/null << 'EOF'
@@ -423,7 +432,7 @@ if [ -f "$PATHS_CONFIG_FILE" ]; then source "$PATHS_CONFIG_FILE"; else PROJECTS_
 
 echo "📁 Projetos Laravel em '$PROJECTS_DIR':"
 for dir in "$PROJECTS_DIR"/*/; do
-    if [ -f "${dir}artisan" ]; then echo "✅ $(basename "$dir") → https://$(basename "$dir").test"; fi
+    if [ -d "$dir" ] && [ -f "${dir}artisan" ]; then echo "✅ $(basename "$dir") → https://$(basename "$dir").test"; fi
 done
 EOF
     # Script laravel-php-switch
@@ -529,7 +538,7 @@ EOF
     sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR/_dashboard/public"
     DASHBOARD_PHP_CONTENT="<?php \$userHome = posix_getpwuid(posix_getuid())['dir']; \$pathsConfigFile = \$userHome . '/.config/devbox/paths.conf'; \$projectsDir = \$userHome . '/Projetos'; if (file_exists(\$pathsConfigFile)) { \$config = parse_ini_file(\$pathsConfigFile); if (isset(\$config['PROJECTS_DIR'])) { \$projectsDir = \$config['PROJECTS_DIR']; } } \$projects = []; if (is_dir(\$projectsDir)) { foreach (scandir(\$projectsDir) as \$item) { \$path = \$projectsDir . '/' . \$item; if (\$item[0] !== '.' && is_dir(\$path) && file_exists(\$path . '/artisan')) { \$projects[] = ['name' => \$item, 'url' => \"https://{\$item}.test\"]; } } } ?>"
     sudo -u "$USER_NAME" tee "$PROJECTS_DIR/_dashboard/public/index.php" > /dev/null <<< "${DASHBOARD_PHP_CONTENT}"'<!DOCTYPE html><html lang="pt-br"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Dashboard</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:#f8f9fa;color:#343a40;max-width:800px;margin:2rem auto;padding:2rem;border-radius:.5rem;box-shadow:0 0 10px rgba(0,0,0,.05)}h1{color:#0d6efd}ul{list-style:none;padding:0}li{background:white;border:1px solid #dee2e6;padding:1rem;margin-bottom:1rem;border-radius:.3rem;display:flex;justify-content:space-between;align-items:center}a{text-decoration:none;font-weight:bold;color:#0d6efd}a:hover{text-decoration:underline}</style></head><body><h1>🚀 Projetos Laravel</h1><ul><?php if(empty($projects)):?><li>Nenhum projeto encontrado. Use <code>laravel-new</code> para criar um.</li><?php else: foreach($projects as $p):?><li><a href="<?=$p["url"]?>" target="_blank"><?=$p["name"]?></a><span><?=$p["url"]?></span></li><?php endforeach; endif;?></ul></body></html>'
-
+    
     tee "/etc/nginx/sites-available/_dashboard" > /dev/null << EOF
 server { listen 80; server_name projetos.test; root $PROJECTS_DIR/_dashboard/public; index index.php;
 location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock; }}
@@ -537,7 +546,7 @@ EOF
     ln -sf /etc/nginx/sites-available/_dashboard /etc/nginx/sites-enabled/; grep -q "projetos.test" /etc/hosts || echo "127.0.0.1    projetos.test" | tee -a /etc/hosts > /dev/null
     wget -qO mkcert https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-linux-amd64
     chmod +x mkcert && mv mkcert /usr/local/bin/; sudo -u "$USER_NAME" mkcert -install
-
+    
     info "Instalando Mailpit..."
     if systemctl is-active --quiet mailpit; then
         systemctl stop mailpit
@@ -595,12 +604,12 @@ finalize_installation() {
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl enable php${version}-fpm > /dev/null; done
     systemctl restart nginx "$DB_SERVICE_NAME"
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl restart php${version}-fpm; done
-
+    
     if [ "$INSTALL_REDIS" = true ]; then
         systemctl enable redis-server > /dev/null
         systemctl restart redis-server
     fi
-
+    
     success "Serviços reiniciados."
 
     RC_FILE="$USER_HOME/.bashrc" && [[ "$(getent passwd "$USER_NAME" | cut -d: -f7)" == *"zsh"* ]] && RC_FILE="$USER_HOME/.zshrc"
