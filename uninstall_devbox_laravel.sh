@@ -2,10 +2,10 @@
 
 # ==============================================================================
 # Laravel Dev Box Uninstaller
-# Versão: 1.9 (Melhora a remoção do Mailpit)
+# Versão: 2.0 (Lida com o diretório de projetos personalizado)
 #
 # Este script remove o ambiente e as ferramentas instaladas pelo
-# script install_devbox.sh.
+# script install_devbox_laravel.sh.
 # ==============================================================================
 
 # --- Configurações Iniciais ---
@@ -19,6 +19,7 @@ NC='\033[0m'
 USER_NAME=${SUDO_USER:-$(whoami)}
 USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
 SCRIPTS_DIR="$USER_HOME/.local/bin"
+PROJECTS_DIR="$USER_HOME/Projetos" # Padrão que será sobrescrito se o ficheiro de configuração existir
 
 # --- Listas de Itens a Remover ---
 packages_to_remove=()
@@ -38,12 +39,16 @@ warning() { echo -e "${RED}⚠️  $1${NC}"; }
 
 # Reúne todos os componentes instalados
 gather_items_to_remove() {
-    # Lista de pacotes potenciais
+    # Lê o caminho dos projetos do ficheiro de configuração, se existir
+    local paths_config_file="$USER_HOME/.config/devbox/paths.conf"
+    if [ -f "$paths_config_file" ]; then
+        source "$paths_config_file"
+    fi
+
     local potential_packages=(
         nginx composer mariadb-server mysql-server postgresql
         phpmyadmin pgadmin4-web redis-server nodejs build-essential
     )
-    # Adiciona dinamicamente as versões do PHP instaladas
     installed_php_packages=$(dpkg-query -W -f='${Package}\n' 'php*' 2>/dev/null | grep -E 'php[0-9]\.[0-9]')
     potential_packages+=($installed_php_packages)
 
@@ -55,7 +60,6 @@ gather_items_to_remove() {
         fi
     done
 
-    # Lista de scripts de ajuda potenciais
     local potential_scripts=(
         laravel-new laravel-remove laravel-list db-backup laravel-php-switch
     )
@@ -65,7 +69,6 @@ gather_items_to_remove() {
         fi
     done
 
-    # Ficheiros do Nginx
     for site in _dashboard phpmyadmin; do
         if [ -f "/etc/nginx/sites-enabled/$site" ]; then
             nginx_files_to_remove+=("/etc/nginx/sites-enabled/$site")
@@ -75,14 +78,11 @@ gather_items_to_remove() {
         fi
     done
 
-    # Entradas do Hosts
     if grep -q "pma.test" /etc/hosts; then hosts_entries_to_remove+=("pma.test"); fi
     if grep -q "projetos.test" /etc/hosts; then hosts_entries_to_remove+=("projetos.test"); fi
 
-    # Cronjob
     if crontab -l -u "$USER_NAME" 2>/dev/null | grep -q 'db-backup'; then cronjob_exists=true; fi
-    
-    # Configuração do Shell
+
     for rcfile in "$USER_HOME/.bashrc" "$USER_HOME/.zshrc"; do
         if [ -f "$rcfile" ] && grep -q '# Laravel Dev Box PATH' "$rcfile"; then
             shell_config_exists=true
@@ -90,7 +90,6 @@ gather_items_to_remove() {
         fi
     done
 
-    # Ficheiros de configuração e Mailpit
     if [ -d "$USER_HOME/.config/devbox" ]; then
         config_files_to_remove+=("$USER_HOME/.config/devbox")
     fi
@@ -254,8 +253,8 @@ remove_repositories() {
 remove_data_dirs() {
     info "Remoção de diretórios de dados do usuário..."
     warning "O script NÃO removerá diretórios com seus dados por padrão."
-    
-    for dir in "$USER_HOME/Projetos" "$USER_HOME/logs"; do
+
+    for dir in "$PROJECTS_DIR" "$USER_HOME/logs"; do
         if [ -d "$dir" ]; then
             read -p "Deseja remover o diretório '$dir' e todo o seu conteúdo? (s/N): " -n 1 -r
             echo
@@ -272,10 +271,10 @@ remove_data_dirs() {
 # --- Função Principal (Main) ---
 main() {
     if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root."; fi
-    
+
     gather_items_to_remove
     show_summary_and_confirm
-    
+
     remove_nginx_sites
     remove_cronjob
     remove_helper_scripts
