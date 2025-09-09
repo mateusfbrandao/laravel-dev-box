@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 9.2 (Oculta a saída detalhada dos comandos apt-get)
+# Versão: 9.3 (Corrige a criação do utilizador de controlo do phpMyAdmin)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -76,7 +76,7 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v9.2"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v9.3"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
@@ -494,7 +494,8 @@ install_additional_tools() {
         chown -R "$USER_NAME":"$USER_NAME" /usr/share/phpmyadmin/tmp
         PMA_PASS=$(openssl rand -hex 16)
         mysql -u root -p"${DB_ROOT_PASS}" <<_EOF_
-CREATE USER IF NOT EXISTS 'pma'@'localhost' IDENTIFIED BY '${PMA_PASS}';
+CREATE USER IF NOT EXISTS 'pma'@'localhost';
+ALTER USER 'pma'@'localhost' IDENTIFIED BY '${PMA_PASS}';
 CREATE DATABASE IF NOT EXISTS phpmyadmin;
 GRANT ALL PRIVILEGES ON phpmyadmin.* TO 'pma'@'localhost';
 FLUSH PRIVILEGES;
@@ -672,3 +673,4 @@ main() {
 
 # --- Ponto de Entrada do Script ---
 main "$@"
+
