@@ -2,10 +2,10 @@
 
 # ==============================================================================
 # Laravel Dev Box Uninstaller
-# Versão: 2.0 (Lida com o diretório de projetos personalizado)
+# Versão: 3.0 (Adiciona menu interativo para remover projetos individuais)
 #
 # Este script remove o ambiente e as ferramentas instaladas pelo
-# script install_devbox_laravel.sh.
+# script devbox-laravel-install.sh.
 # ==============================================================================
 
 # --- Configurações Iniciais ---
@@ -26,6 +26,7 @@ packages_to_remove=()
 scripts_to_remove=()
 nginx_files_to_remove=()
 hosts_entries_to_remove=()
+detected_projects=()
 cronjob_exists=false
 shell_config_exists=false
 config_files_to_remove=()
@@ -34,11 +35,14 @@ mailpit_installed=false
 # --- Funções de Log ---
 info() { echo -e "${YELLOW}➜ $1${NC}"; }
 success() { echo -e "${GREEN}✔ $1${NC}"; }
-error() { echo -e "${RED}✖ $1${NC}"; exit 1; }
+error() { echo -e "${RED}✖ $1${NC}"; }
 warning() { echo -e "${RED}⚠️  $1${NC}"; }
 
 # Reúne todos os componentes instalados
 gather_items_to_remove() {
+    # Limpa a lista de projetos antes de redetetar
+    detected_projects=()
+    
     # Lê o caminho dos projetos do ficheiro de configuração, se existir
     local paths_config_file="$USER_HOME/.config/devbox/paths.conf"
     if [ -f "$paths_config_file" ]; then
@@ -60,12 +64,25 @@ gather_items_to_remove() {
         fi
     done
 
+    # Detecta projetos Laravel existentes baseados nos ficheiros de configuração do Nginx
+    if [ -d /etc/nginx/sites-available ]; then
+        for conf_file in /etc/nginx/sites-available/*; do
+            project_name=$(basename "$conf_file")
+            # Ignora ficheiros de configuração padrão/ferramentas
+            if [[ "$project_name" != "default" && "$project_name" != "_dashboard" && "$project_name" != "phpmyadmin" ]]; then
+                if [ -f "$conf_file" ]; then
+                    detected_projects+=("$project_name")
+                fi
+            fi
+        done
+    fi
+
     local potential_scripts=(
         laravel-new laravel-remove laravel-list db-backup laravel-php-switch
     )
     for script in "${potential_scripts[@]}"; do
         if [ -f "$SCRIPTS_DIR/$script" ]; then
-            scripts_to_remove+=("$SCRIPTS_DIR/$script")
+            scripts_to_remove+=("$script")
         fi
     done
 
@@ -98,9 +115,73 @@ gather_items_to_remove() {
     fi
 }
 
+# Lida com projetos detetados de forma interativa
+handle_detected_projects() {
+    while [ ${#detected_projects[@]} -gt 0 ]; do
+        clear
+        warning "ATENÇÃO: Foram detetados projetos Laravel criados com este Dev Box!"
+        echo "  É altamente recomendável removê-los para uma desinstalação limpa."
+        echo ""
+        info "Projetos detetados:"
+        
+        for i in "${!detected_projects[@]}"; do
+            echo "  [$((i+1))] ${detected_projects[$i]}"
+        done
+        
+        echo ""
+        echo "O que deseja fazer?"
+        read -p "Digite o número para remover, [t]odos, [c]ontinuar sem remover, ou [s]air: " choice
+
+        case "$choice" in
+            [sS])
+                echo "❌ Desinstalação cancelada."
+                exit 0
+                ;;
+            [cC])
+                return # Sai da função e continua para o resumo principal
+                ;;
+            [tT])
+                info "Removendo todos os projetos..."
+                projects_to_remove_all=("${detected_projects[@]}")
+                for project in "${projects_to_remove_all[@]}"; do
+                    if [ -f "$SCRIPTS_DIR/laravel-remove" ]; then
+                        sudo -u "$USER_NAME" "$SCRIPTS_DIR/laravel-remove" "$project"
+                    else
+                        warning "Script 'laravel-remove' não encontrado. Não é possível remover '$project'."
+                        sleep 2
+                    fi
+                done
+                gather_items_to_remove # Atualiza a lista de projetos
+                ;;
+            *)
+                if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le ${#detected_projects[@]} ]; then
+                    project_to_remove="${detected_projects[$((choice-1))]}"
+                    info "Removendo projeto '$project_to_remove'..."
+                    if [ -f "$SCRIPTS_DIR/laravel-remove" ]; then
+                        sudo -u "$USER_NAME" "$SCRIPTS_DIR/laravel-remove" "$project_to_remove"
+                    else
+                         warning "Script 'laravel-remove' não encontrado. Não é possível remover '$project_to_remove'."
+                         sleep 2
+                    fi
+                    gather_items_to_remove # Atualiza a lista de projetos
+                else
+                    echo ""
+                    error "Opção inválida. Tente novamente."
+                    sleep 2
+                fi
+                ;;
+        esac
+    done
+}
+
 
 # Mostra um resumo e pede confirmação
 show_summary_and_confirm() {
+    # NOVO: Lida com projetos detetados de forma interativa
+    if [ ${#detected_projects[@]} -gt 0 ]; then
+        handle_detected_projects
+    fi
+
     clear
     local items_found=false
     warning "Este script irá remover os seguintes componentes do Laravel Dev Box:"
