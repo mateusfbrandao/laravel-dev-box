@@ -2,10 +2,10 @@
 
 # ==============================================================================
 # Laravel Dev Box Uninstaller
-# Versão: 3.0 (Adiciona menu interativo para remover projetos individuais)
+# Versão: 3.1 (Oculta a saída detalhada dos comandos apt-get)
 #
 # Este script remove o ambiente e as ferramentas instaladas pelo
-# script devbox-laravel-install.sh.
+# script devbox-laravel-install.sh
 # ==============================================================================
 
 # --- Configurações Iniciais ---
@@ -312,8 +312,8 @@ remove_mailpit() {
 remove_packages() {
     if [ ${#packages_to_remove[@]} -gt 0 ]; then
         info "Removendo pacotes de software..."
-        apt-get purge -y "${packages_to_remove[@]}"
-        apt-get autoremove -y
+        apt-get -qq purge -y "${packages_to_remove[@]}"
+        apt-get -qq autoremove -y
         success "Pacotes removidos."
     fi
 }
@@ -326,7 +326,7 @@ remove_repositories() {
     fi
     rm -f /etc/apt/sources.list.d/pgadmin4.list
     rm -f /etc/apt/sources.list.d/nodesource.list
-    apt-get update
+    apt-get -qq update
     success "Repositórios removidos."
 }
 

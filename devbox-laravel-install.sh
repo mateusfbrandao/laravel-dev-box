@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 9.1 (Melhora as instruções finais do script laravel-new)
+# Versão: 9.2 (Oculta a saída detalhada dos comandos apt-get)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -76,7 +76,7 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v9.1"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v9.2"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
@@ -184,16 +184,16 @@ EOF
 # Prepara o sistema
 initial_system_setup() {
     info "Atualizando lista de pacotes..."
-    apt-get update > /dev/null
+    apt-get -qq update
 
     info "Atualizando pacotes do sistema..."
-    apt-get upgrade -y
+    apt-get -qq upgrade -y
     success "Sistema atualizado."
 
     info "Verificando dependências para repositórios PPA..."
     if ! dpkg-query -W -f='${Status}' software-properties-common 2>/dev/null | grep -q "ok installed"; then
         info "Instalando software-properties-common..."
-        apt-get install -y software-properties-common
+        apt-get -qq install -y software-properties-common
         success "software-properties-common instalado."
     else
         success "software-properties-common já está instalado."
@@ -212,7 +212,7 @@ initial_system_setup() {
         if [ ! -f /etc/apt/sources.list.d/nodesource.list ]; then
             info "Adicionando o repositório do NodeSource para NodeJS 20.x (LTS)..."
             if ! dpkg-query -W -f='${Status}' curl 2>/dev/null | grep -q "ok installed"; then
-                apt-get install -y curl
+                apt-get -qq install -y curl
             fi
             curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - > /dev/null
             success "Repositório do NodeSource adicionado."
@@ -221,7 +221,7 @@ initial_system_setup() {
         fi
     fi
     
-    apt-get update
+    apt-get -qq update
 
     info "Criando diretórios de trabalho..."
     sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR" "$SCRIPTS_DIR" "$BACKUP_DIR" "$LOG_DIR" "$CONFIG_DIR"
@@ -263,7 +263,7 @@ install_packages() {
 
     if [ ${#packages_to_install[@]} -gt 0 ]; then
         info "Instalando dependências faltantes com apt-get..."
-        apt-get install -y "${packages_to_install[@]}"
+        apt-get -qq install -y "${packages_to_install[@]}"
         success "Dependências necessárias instaladas."
     else
         success "Todas as dependências principais já estão instaladas."
@@ -480,7 +480,7 @@ install_additional_tools() {
         info "Instalando pgAdmin4 para PostgreSQL..."
         curl -fsS https://www.pgadmin.org/static/packages_pgadmin_org.pub | gpg --dearmor -o /usr/share/keyrings/packages-pgadmin-org.gpg
         sh -c 'echo "deb [signed-by=/usr/share/keyrings/packages-pgadmin-org.gpg] https://ftp.postgresql.org/pub/pgadmin/pgadmin4/apt/$(lsb_release -cs) pgadmin4 main" > /etc/apt/sources.list.d/pgadmin4.list'
-        apt-get update; apt-get install -y pgadmin4-web; configure_pgadmin
+        apt-get -qq update; apt-get -qq install -y pgadmin4-web; configure_pgadmin
     else
         info "Instalando e configurando o phpMyAdmin..."
         rm -f phpmyadmin.zip
@@ -672,4 +672,3 @@ main() {
 
 # --- Ponto de Entrada do Script ---
 main "$@"
-
