@@ -2,10 +2,10 @@
 
 # ==============================================================================
 # Laravel Dev Box Uninstaller
-# Versão: 3.1 (Oculta a saída detalhada dos comandos apt-get)
+# Versão: 3.2 (Corrige o bloqueio na remoção do cronjob)
 #
 # Este script remove o ambiente e as ferramentas instaladas pelo
-# script devbox-laravel-install.sh
+# script devbox-laravel-install.sh.
 # ==============================================================================
 
 # --- Configurações Iniciais ---
@@ -177,7 +177,7 @@ handle_detected_projects() {
 
 # Mostra um resumo e pede confirmação
 show_summary_and_confirm() {
-    # NOVO: Lida com projetos detetados de forma interativa
+    # Lida com projetos detetados de forma interativa
     if [ ${#detected_projects[@]} -gt 0 ]; then
         handle_detected_projects
     fi
@@ -241,7 +241,9 @@ remove_nginx_sites() {
             sed -i "/$entry/d" /etc/hosts
         done
         warning "As configurações de projetos individuais em /etc/nginx/sites-available não foram tocadas."
-        nginx -t && systemctl reload nginx
+        if systemctl is-active --quiet nginx; then
+            nginx -t && systemctl reload nginx
+        fi
         success "Configurações do Nginx e do hosts removidas."
     fi
 }
@@ -250,7 +252,9 @@ remove_nginx_sites() {
 remove_cronjob() {
     if [ "$cronjob_exists" = true ]; then
         info "Removendo agendamento de backup do cron..."
-        crontab -l -u "$USER_NAME" | grep -v 'db-backup' | crontab -u "$USER_NAME" -
+        # Redireciona o stderr para /dev/null para ignorar a mensagem "no crontab"
+        # e garante que o comando não bloqueie se não houver saída.
+        (crontab -l -u "$USER_NAME" 2>/dev/null | grep -v 'db-backup') | crontab -u "$USER_NAME" -
         success "Agendamento do cron removido."
     fi
 }
