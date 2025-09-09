@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box Uninstaller
-# Versão: 3.2 (Corrige o bloqueio na remoção do cronjob)
+# Versão: 3.3 (Corrige erro de digitação na chamada de função)
 #
 # Este script remove o ambiente e as ferramentas instaladas pelo
 # script devbox-laravel-install.sh.
