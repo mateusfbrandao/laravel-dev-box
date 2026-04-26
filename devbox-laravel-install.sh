@@ -492,6 +492,32 @@ configure_php_fpm() {
     success "PHP-FPM configurado."
 }
 
+# Garante o snippet fastcgi-php.conf em ambientes sem layout Debian completo
+ensure_nginx_fastcgi_snippet() {
+    local snippet_dir="/etc/nginx/snippets"
+    local snippet_file="${snippet_dir}/fastcgi-php.conf"
+    local include_fastcgi_block
+
+    if [ ! -f "$snippet_file" ]; then
+        info "Criando snippet do Nginx para PHP-FPM (${snippet_file})..."
+        mkdir -p "$snippet_dir"
+        if [ -f "/etc/nginx/fastcgi.conf" ]; then
+            include_fastcgi_block="include fastcgi.conf;"
+        else
+            include_fastcgi_block=$'include fastcgi_params;\nfastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;'
+        fi
+        tee "$snippet_file" > /dev/null << 'EOF'
+fastcgi_split_path_info ^(.+?\.php)(/.*)$;
+try_files $fastcgi_script_name =404;
+set $path_info $fastcgi_path_info;
+fastcgi_param PATH_INFO $path_info;
+fastcgi_index index.php;
+EOF
+        printf '%s\n' "$include_fastcgi_block" >> "$snippet_file"
+        success "Snippet fastcgi-php.conf criado."
+    fi
+}
+
 # Configura o banco de dados
 configure_database() {
     info "Configurando o $DB_NAME..."
@@ -1031,6 +1057,7 @@ main() {
     manifest_add "USER_NAME" "$USER_NAME"
     manifest_add "PROJECTS_DIR" "$PROJECTS_DIR"
     install_packages
+    ensure_nginx_fastcgi_snippet
     for pkg in "${PACKAGES_INSTALLED_BY_SCRIPT[@]}"; do
         manifest_add "PACKAGE" "$pkg"
     done
