@@ -335,7 +335,7 @@ install_packages() {
 
     if [ "$INSTALL_NODEJS" = true ]; then
         # dependências para compilar addons nativos do Node, para o asdf-nodejs e para o download do asdf
-        PACKAGES+=("build-essential" "gpg" "jq")
+        PACKAGES+=("build-essential" "gpg" "jq" "golang-go")
     fi
 
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do
@@ -389,6 +389,10 @@ install_asdf_and_node() {
             git clone https://github.com/asdf-vm/asdf.git "$ASDF_SRC_DIR" --branch "$ASDF_VERSION"
 
             echo "Compilando asdf..."
+            if ! command -v go >/dev/null 2>&1; then
+                echo "❌ Erro: Go não encontrado. Instale o pacote golang-go e execute novamente."
+                exit 1
+            fi
             make -C "$ASDF_SRC_DIR"
 
             echo "Instalando binário do asdf em ${ASDF_BIN_PATH}..."
