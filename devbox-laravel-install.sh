@@ -674,6 +674,26 @@ BEGIN {OFS="="}
 {print}
 ' .env.example > .env
 
+set_env_value() {
+    local key="$1"
+    local value="$2"
+    local escaped
+    escaped=$(printf '%s' "$value" | sed 's/[\/&]/\\&/g')
+    if grep -Eq "^[#[:space:]]*${key}=" .env; then
+        sed -i "s|^[#[:space:]]*${key}=.*|${key}=${escaped}|g" .env
+    else
+        echo "${key}=${value}" >> .env
+    fi
+}
+
+set_env_value "DB_CONNECTION" "$DB_CONNECTION"
+set_env_value "DB_HOST" "127.0.0.1"
+set_env_value "DB_PORT" "$DB_PORT"
+set_env_value "DB_DATABASE" "$DB_NAME"
+set_env_value "DB_USERNAME" "$DB_USERNAME"
+set_env_value "DB_PASSWORD" "\"$DB_PASSWORD\""
+set_env_value "APP_URL" "\"https://$DOMAIN\""
+
 rm -f database/database.sqlite
 
 echo "⚙️  Configurando Nginx..."
