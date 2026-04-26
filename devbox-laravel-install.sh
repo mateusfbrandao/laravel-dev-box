@@ -30,7 +30,7 @@ RAW_ID=$(grep '^VERSION_ID=' /etc/os-release | cut -d'=' -f2 | tr -d '"')
 readonly VERSION_CODENAME=${RAW_CODENAME:-"unknown"}
 readonly VERSION_ID=${RAW_ID:-"0.0"}
 readonly PHPMYADMIN_VERSION="5.2.2"
-readonly MKCERT_VERSION="1.4.4"
+readonly HOSTS_MANAGED_TAG="# devbox-managed"
 
 # --- Funções de Log ---
 info() { echo -e "${YELLOW}➜ $1${NC}"; }
@@ -52,6 +52,15 @@ manifest_add() {
     local entry_value="$2"
     [ -n "$entry_value" ] || return 0
     sudo -u "$USER_NAME" tee -a "$MANIFEST_FILE" > /dev/null <<< "${entry_type}|${entry_value}"
+}
+
+ensure_host_entry() {
+    local domain="$1"
+    local managed_line="127.0.0.1    ${domain} ${HOSTS_MANAGED_TAG}"
+    if grep -Eq "^[[:space:]]*127\\.0\\.0\\.1[[:space:]]+${domain}([[:space:]]|$)" /etc/hosts; then
+        return 0
+    fi
+    echo "$managed_line" | tee -a /etc/hosts > /dev/null
 }
 
 download_and_verify_sha256() {
@@ -233,6 +242,13 @@ setup_variables() {
     BACKUP_DIR="$PROJECTS_DIR/Backups/DB"
     SERVER_IP=$(hostname -I | awk '{print $1}')
     PROJECTS_LIST_FILE="$CONFIG_DIR/projects.list"
+    NGINX_FPM_GROUP="www-data"
+    if [ -f "/etc/nginx/nginx.conf" ]; then
+        detected_nginx_user="$(awk '$1 == "user" {gsub(";", "", $2); print $2; exit}' /etc/nginx/nginx.conf)"
+        if [ -n "$detected_nginx_user" ]; then
+            NGINX_FPM_GROUP="$detected_nginx_user"
+        fi
+    fi
 
     if [ "$DB_CHOICE" = "1" ]; then
         DB_SERVER="mariadb-server" DB_CLIENT="mariadb-client" DB_NAME="MariaDB" DB_SERVICE_NAME="mariadb" DB_TYPE="mysql"
@@ -341,7 +357,7 @@ initial_system_setup() {
 # Instala todos os pacotes
 install_packages() {
     info "Verificando dependências necessárias..."
-    PACKAGES=(nginx git wget curl unzip libnss3-tools vim)
+    PACKAGES=(nginx git wget curl unzip libnss3-tools vim mkcert)
     read -r -a DB_SERVER_PACKAGES <<< "$DB_SERVER"
     read -r -a DB_CLIENT_PACKAGES <<< "$DB_CLIENT"
     PACKAGES+=("${DB_SERVER_PACKAGES[@]}" "${DB_CLIENT_PACKAGES[@]}")
@@ -481,12 +497,12 @@ install_composer() {
 
 # Configura o PHP-FPM para ser executado como o utilizador atual
 configure_php_fpm() {
-    info "Configurando o PHP-FPM para ser executado como '$USER_NAME'..."
+    info "Configurando o PHP-FPM para ser executado como '$USER_NAME' (grupo do socket: '$NGINX_FPM_GROUP')..."
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do
         sed -i "s#^user = .*#user = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
         sed -i "s#^group = .*#group = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
         sed -i "s#^;*listen.owner = .*#listen.owner = $USER_NAME#g" /etc/php/"$version"/fpm/pool.d/www.conf
-        sed -i "s#^;*listen.group = .*#listen.group = www-data#g" /etc/php/"$version"/fpm/pool.d/www.conf
+        sed -i "s#^;*listen.group = .*#listen.group = $NGINX_FPM_GROUP#g" /etc/php/"$version"/fpm/pool.d/www.conf
         sed -i "s#^;*listen.mode = .*#listen.mode = 0660#g" /etc/php/"$version"/fpm/pool.d/www.conf
     done
     success "PHP-FPM configurado."
@@ -515,6 +531,32 @@ fastcgi_index index.php;
 EOF
         printf '%s\n' "$include_fastcgi_block" >> "$snippet_file"
         success "Snippet fastcgi-php.conf criado."
+    fi
+}
+
+nginx_uses_conf_d() {
+    grep -Eq '^\s*include\s+/etc/nginx/conf\.d/\*\.conf;' /etc/nginx/nginx.conf
+}
+
+nginx_uses_sites_enabled() {
+    grep -Eq '^\s*include\s+/etc/nginx/sites-enabled/\*;' /etc/nginx/nginx.conf
+}
+
+get_nginx_vhost_path() {
+    local site_name="$1"
+    if nginx_uses_conf_d; then
+        echo "/etc/nginx/conf.d/${site_name}.conf"
+    else
+        echo "/etc/nginx/sites-available/${site_name}"
+    fi
+}
+
+enable_nginx_site_if_needed() {
+    local conf_path="$1"
+    local site_name="$2"
+    if nginx_uses_sites_enabled && [[ "$conf_path" == /etc/nginx/sites-available/* ]]; then
+        mkdir -p /etc/nginx/sites-enabled
+        ln -sf "$conf_path" "/etc/nginx/sites-enabled/${site_name}"
     fi
 }
 
@@ -608,16 +650,39 @@ BEGIN {OFS="="}
 rm -f database/database.sqlite
 
 echo "⚙️  Configurando Nginx..."
-NGINX_CONF="/etc/nginx/conf.d/${PROJECT_NAME}.conf"
+if grep -Eq '^\s*include\s+/etc/nginx/conf\.d/\*\.conf;' /etc/nginx/nginx.conf; then
+    NGINX_CONF="/etc/nginx/conf.d/${PROJECT_NAME}.conf"
+    sudo mkdir -p /etc/nginx/conf.d
+else
+    NGINX_CONF="/etc/nginx/sites-available/${PROJECT_NAME}"
+    sudo mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
+fi
 PHP_FPM_SOCK_PATH="/run/php/php$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')-fpm.sock"
 sudo tee "$NGINX_CONF" > /dev/null << EOFF
-server { listen 80; server_name $DOMAIN; root $PROJECT_DIR/public; index index.php; charset utf-8;
-location / { try_files \$uri \$uri/ /index.php?\$query_string; }
-location ~ \.php\$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:$PHP_FPM_SOCK_PATH; }}
+server {
+    listen 80;
+    server_name $DOMAIN;
+    root $PROJECT_DIR/public;
+    index index.php;
+    charset utf-8;
+
+    location / {
+        try_files \$uri \$uri/ /index.php?\$query_string;
+    }
+
+    location ~ \.php\$ {
+        include snippets/fastcgi-php.conf;
+        fastcgi_pass unix:$PHP_FPM_SOCK_PATH;
+    }
+}
 EOFF
 
-sudo mkdir -p /etc/nginx/conf.d
-grep -q "$DOMAIN" /etc/hosts || echo "127.0.0.1    $DOMAIN" | sudo tee -a /etc/hosts > /dev/null
+if [[ "$NGINX_CONF" == /etc/nginx/sites-available/* ]]; then
+    sudo ln -sf "$NGINX_CONF" "/etc/nginx/sites-enabled/${PROJECT_NAME}"
+fi
+if ! grep -Eq "^[[:space:]]*127\\.0\\.0\\.1[[:space:]]+${DOMAIN}([[:space:]]|$)" /etc/hosts; then
+    echo "127.0.0.1    ${DOMAIN} # devbox-managed" | sudo tee -a /etc/hosts > /dev/null
+fi
 
 echo "🔒 Gerando certificado HTTPS..."
 mkcert "$DOMAIN"
@@ -659,9 +724,10 @@ PROJECT_DIR="$PROJECTS_DIR/$PROJECT_NAME"
 DOMAIN="$PROJECT_NAME.test"
 echo "🔥 Removendo o projeto: $PROJECT_NAME..."
 sudo rm -f "/etc/nginx/conf.d/${PROJECT_NAME}.conf"
+sudo rm -f "/etc/nginx/conf.d/${PROJECT_NAME}"
 sudo rm -f "/etc/nginx/sites-enabled/$PROJECT_NAME"
 sudo rm -f "/etc/nginx/sites-available/$PROJECT_NAME"
-sudo sed -i "/$DOMAIN/d" /etc/hosts
+sudo sed -i "\|^[[:space:]]*127\\.0\\.0\\.1[[:space:]]\\+${DOMAIN}[[:space:]]\\+# devbox-managed[[:space:]]*$|d" /etc/hosts
 sudo nginx -t && sudo systemctl reload nginx
 echo "✅ Configurações de Nginx e hosts removidas."
 
@@ -826,13 +892,27 @@ _EOF_
 \$cfg['Servers'][\$i]['designer_settings'] = 'pma__designer_settings';
 \$cfg['Servers'][\$i]['export_templates'] = 'pma__export_templates';
 EOFF
+        PHPMYADMIN_NGINX_CONF="$(get_nginx_vhost_path "phpmyadmin")"
         mkdir -p /etc/nginx/conf.d /etc/nginx/sites-available /etc/nginx/sites-enabled
-        tee "/etc/nginx/conf.d/phpmyadmin.conf" > /dev/null << EOF
-server { listen 80; server_name pma.test; root /usr/share/phpmyadmin; index index.php;
-location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock; }}
+        tee "$PHPMYADMIN_NGINX_CONF" > /dev/null << EOF
+server {
+    listen 80;
+    server_name pma.test;
+    root /usr/share/phpmyadmin;
+    index index.php;
+
+    location ~ \.php$ {
+        include snippets/fastcgi-php.conf;
+        fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock;
+    }
+}
 EOF
-        grep -q "pma.test" /etc/hosts || echo "127.0.0.1    pma.test" | tee -a /etc/hosts > /dev/null
-        manifest_add "NGINX_FILE" "/etc/nginx/conf.d/phpmyadmin.conf"
+        enable_nginx_site_if_needed "$PHPMYADMIN_NGINX_CONF" "phpmyadmin"
+        ensure_host_entry "pma.test"
+        manifest_add "NGINX_FILE" "$PHPMYADMIN_NGINX_CONF"
+        if nginx_uses_sites_enabled && [[ "$PHPMYADMIN_NGINX_CONF" == /etc/nginx/sites-available/* ]]; then
+            manifest_add "NGINX_FILE" "/etc/nginx/sites-enabled/phpmyadmin"
+        fi
         manifest_add "HOST_ENTRY" "pma.test"
         success "phpMyAdmin instalado em http://pma.test"
     fi
@@ -917,21 +997,28 @@ if (file_exists($projectsListFile)) {
 </html>
 EOF
     
+    DASHBOARD_NGINX_CONF="$(get_nginx_vhost_path "_dashboard")"
     mkdir -p /etc/nginx/conf.d /etc/nginx/sites-available /etc/nginx/sites-enabled
-    tee "/etc/nginx/conf.d/_dashboard.conf" > /dev/null << EOF
-server { listen 80; server_name projetos.test; root $PROJECTS_DIR/_dashboard/public; index index.php;
-location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock; }}
+    tee "$DASHBOARD_NGINX_CONF" > /dev/null << EOF
+server {
+    listen 80;
+    server_name projetos.test;
+    root $PROJECTS_DIR/_dashboard/public;
+    index index.php;
+
+    location ~ \.php$ {
+        include snippets/fastcgi-php.conf;
+        fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock;
+    }
+}
 EOF
-    grep -q "projetos.test" /etc/hosts || echo "127.0.0.1    projetos.test" | tee -a /etc/hosts > /dev/null
-    manifest_add "NGINX_FILE" "/etc/nginx/conf.d/_dashboard.conf"
+    enable_nginx_site_if_needed "$DASHBOARD_NGINX_CONF" "_dashboard"
+    ensure_host_entry "projetos.test"
+    manifest_add "NGINX_FILE" "$DASHBOARD_NGINX_CONF"
+    if nginx_uses_sites_enabled && [[ "$DASHBOARD_NGINX_CONF" == /etc/nginx/sites-available/* ]]; then
+        manifest_add "NGINX_FILE" "/etc/nginx/sites-enabled/_dashboard"
+    fi
     manifest_add "HOST_ENTRY" "projetos.test"
-    download_and_verify_sha256 \
-        "https://github.com/FiloSottile/mkcert/releases/download/v${MKCERT_VERSION}/mkcert-v${MKCERT_VERSION}-linux-amd64" \
-        "mkcert" \
-        "https://github.com/FiloSottile/mkcert/releases/download/v${MKCERT_VERSION}/checksums.txt,https://github.com/FiloSottile/mkcert/releases/download/v${MKCERT_VERSION}/mkcert-v${MKCERT_VERSION}-linux-amd64.sha256" \
-        "mkcert-v${MKCERT_VERSION}-linux-amd64" \
-        "false"
-    chmod +x mkcert && mv mkcert /usr/local/bin/
     sudo -u "$USER_NAME" mkcert -install 2>/dev/null
     
     if [ "$INSTALL_MAILPIT" = true ]; then
