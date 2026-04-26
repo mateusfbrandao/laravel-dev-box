@@ -584,7 +584,18 @@ configure_database() {
         if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='$USER_NAME'" | grep -q 1; then
             sudo -u postgres psql -c "CREATE USER \"$USER_NAME\" WITH PASSWORD '$DB_ROOT_PASS' CREATEDB;"
         fi
+    elif [ "$DB_CHOICE" = "2" ]; then
+        # MySQL 8+: força autenticação por senha para login no phpMyAdmin.
+        sudo mysql --user=root <<_EOF_
+ALTER USER 'root'@'localhost' IDENTIFIED WITH caching_sha2_password BY '${DB_ROOT_PASS}';
+DELETE FROM mysql.user WHERE User='';
+DROP DATABASE IF EXISTS test;
+CREATE USER IF NOT EXISTS '${USER_NAME}'@'localhost' IDENTIFIED BY '${DB_ROOT_PASS}';
+GRANT ALL PRIVILEGES ON *.* TO '${USER_NAME}'@'localhost' WITH GRANT OPTION;
+FLUSH PRIVILEGES;
+_EOF_
     else
+        # MariaDB: mantém sintaxe compatível sem plugin específico.
         sudo mysql --user=root <<_EOF_
 ALTER USER 'root'@'localhost' IDENTIFIED BY '${DB_ROOT_PASS}';
 DELETE FROM mysql.user WHERE User='';
@@ -916,7 +927,7 @@ server {
     server_name pma.test;
     root /usr/share/phpmyadmin;
     index index.php;
-
+    
     location ~ \.php$ {
         include snippets/fastcgi-php.conf;
         fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock;
@@ -995,7 +1006,7 @@ if (file_exists($projectsListFile)) {
     <h1>🚀 Dashboard Laravel Dev Box</h1>
     <h2>Links Rápidos</h2>
     <p>
-        <a href="https://projetos.test/phpinfo.php" target="_blank">phpinfo()</a> |
+        
         <?php if ($phpMyAdminInstalled): ?>
             <a href="http://pma.test" target="_blank">phpMyAdmin</a> |
         <?php endif; ?>
@@ -1005,6 +1016,7 @@ if (file_exists($projectsListFile)) {
         <?php if ($mailpitInstalled): ?>
             <a href="http://localhost:8025" target="_blank">Mailpit</a> |
         <?php endif; ?>
+        <a href="https://projetos.test/phpinfo.php" target="_blank">PHP info</a>
     </p>
     <h2>Versões do Ambiente</h2>
     <p>
