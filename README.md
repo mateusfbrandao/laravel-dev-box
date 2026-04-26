@@ -123,6 +123,51 @@ Após a instalação, os seguintes comandos estarão disponíveis em seu termina
 - `db-backup`
   - Executa manualmente o script de backup dos bancos de dados.
 
+## Node.js com asdf (troca de versão)
+
+Se o ambiente foi instalado com a opção `--node`, o Node.js é gerenciado via `asdf`.
+
+Documentação oficial do asdf: [https://asdf-vm.com/guide/introduction.html](https://asdf-vm.com/guide/introduction.html)
+Referência de comandos do asdf: [https://asdf-vm.com/manage/commands.html](https://asdf-vm.com/manage/commands.html)
+
+Comandos úteis:
+
+```bash
+# Lista versões instaladas
+asdf list nodejs
+
+# Lista todas as versões disponíveis
+asdf list all nodejs
+
+# Instala uma versão específica (exemplo)
+asdf install nodejs 22.16.0
+
+# Define versão global para o usuário
+cd ~ && asdf set nodejs 22.16.0
+
+# Define versão especifica para o projeto
+cd /projeto_dir && asdf set nodejs 22.16.0
+
+# Verifica versões ativas
+asdf current
+node -v
+npm -v
+```
+
+Você pode alternar entre versões sempre que necessário no seu fluxo de desenvolvimento.
+
+### Entendendo as flags `-u` e `-p`
+
+Essas flags são úteis quando você está em uma subpasta (ex: `~/projeto/src`) e quer atualizar o arquivo de versão na raiz do projeto (`~/projeto/`) sem precisar navegar de diretório.
+
+- `asdf set -u nodejs <versão>` (*upwards*):
+  - procura um arquivo `.tool-versions` no diretório atual ou em qualquer diretório acima até encontrar;
+  - se não encontrar nenhum, cria um no diretório atual.
+
+- `asdf set -p nodejs <versão>` (*parent*):
+  - ignora o diretório atual;
+  - procura apenas nos diretórios acima.
+
 ## URLs Padrão
 
 - **Dashboard de Projetos:** [https://projetos.test](https://projetos.test)
