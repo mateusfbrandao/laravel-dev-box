@@ -242,11 +242,12 @@ setup_variables() {
     BACKUP_DIR="$PROJECTS_DIR/Backups/DB"
     SERVER_IP=$(hostname -I | awk '{print $1}')
     PROJECTS_LIST_FILE="$CONFIG_DIR/projects.list"
+    NGINX_RUN_USER="www-data"
     NGINX_FPM_GROUP="www-data"
     if [ -f "/etc/nginx/nginx.conf" ]; then
         detected_nginx_user="$(awk '$1 == "user" {gsub(";", "", $2); print $2; exit}' /etc/nginx/nginx.conf)"
         if [ -n "$detected_nginx_user" ]; then
-            NGINX_FPM_GROUP="$detected_nginx_user"
+            NGINX_RUN_USER="$detected_nginx_user"
         fi
     fi
 
@@ -506,6 +507,21 @@ configure_php_fpm() {
         sed -i "s#^;*listen.mode = .*#listen.mode = 0660#g" /etc/php/"$version"/fpm/pool.d/www.conf
     done
     success "PHP-FPM configurado."
+}
+
+ensure_www_data_membership() {
+    info "Garantindo permissões no grupo 'www-data' para '$USER_NAME' e '$NGINX_RUN_USER'..."
+    local account
+    for account in "$USER_NAME" "$NGINX_RUN_USER"; do
+        if ! id -u "$account" >/dev/null 2>&1; then
+            continue
+        fi
+        if id -nG "$account" | tr ' ' '\n' | grep -qx "www-data"; then
+            continue
+        fi
+        usermod -aG www-data "$account"
+    done
+    success "Permissões de grupo atualizadas."
 }
 
 # Garante o snippet fastcgi-php.conf em ambientes sem layout Debian completo
@@ -1171,6 +1187,7 @@ main() {
         sudo update-alternatives --set php "/usr/bin/php${PHP_VERSION}"
     fi
     install_asdf_and_node
+    ensure_www_data_membership
     configure_php_fpm
     configure_database
     install_composer
