@@ -125,7 +125,7 @@ Após a instalação, os seguintes comandos estarão disponíveis em seu termina
 
 ## URLs Padrão
 
-- **Dashboard de Projetos:** [http://projetos.test](http://projetos.test)
+- **Dashboard de Projetos:** [https://projetos.test](https://projetos.test)
 - **phpMyAdmin:** [http://pma.test](http://pma.test)
 - **pgAdmin4:** `http://<seu-ip-local>/pgadmin4`
 - **Mailpit (E-mails):** [http://localhost:8025](http://localhost:8025)

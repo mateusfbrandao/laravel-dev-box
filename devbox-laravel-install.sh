@@ -998,11 +998,28 @@ if (file_exists($projectsListFile)) {
 EOF
     
     DASHBOARD_NGINX_CONF="$(get_nginx_vhost_path "_dashboard")"
+    DASHBOARD_DOMAIN="projetos.test"
+    DASHBOARD_CERT_DIR="$PROJECTS_DIR/_dashboard/certs"
+    DASHBOARD_CERT_FILE="$DASHBOARD_CERT_DIR/${DASHBOARD_DOMAIN}.pem"
+    DASHBOARD_KEY_FILE="$DASHBOARD_CERT_DIR/${DASHBOARD_DOMAIN}-key.pem"
     mkdir -p /etc/nginx/conf.d /etc/nginx/sites-available /etc/nginx/sites-enabled
+    sudo -u "$USER_NAME" mkcert -install 2>/dev/null
+    sudo -u "$USER_NAME" mkdir -p "$DASHBOARD_CERT_DIR"
+    if ! sudo -u "$USER_NAME" mkcert -cert-file "$DASHBOARD_CERT_FILE" -key-file "$DASHBOARD_KEY_FILE" "$DASHBOARD_DOMAIN" > /dev/null 2>&1; then
+        error "Falha ao gerar certificado HTTPS para $DASHBOARD_DOMAIN com mkcert."
+    fi
     tee "$DASHBOARD_NGINX_CONF" > /dev/null << EOF
 server {
     listen 80;
-    server_name projetos.test;
+    server_name $DASHBOARD_DOMAIN;
+    return 301 https://\$host\$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name $DASHBOARD_DOMAIN;
+    ssl_certificate $DASHBOARD_CERT_FILE;
+    ssl_certificate_key $DASHBOARD_KEY_FILE;
     root $PROJECTS_DIR/_dashboard/public;
     index index.php;
 
@@ -1013,13 +1030,12 @@ server {
 }
 EOF
     enable_nginx_site_if_needed "$DASHBOARD_NGINX_CONF" "_dashboard"
-    ensure_host_entry "projetos.test"
+    ensure_host_entry "$DASHBOARD_DOMAIN"
     manifest_add "NGINX_FILE" "$DASHBOARD_NGINX_CONF"
     if nginx_uses_sites_enabled && [[ "$DASHBOARD_NGINX_CONF" == /etc/nginx/sites-available/* ]]; then
         manifest_add "NGINX_FILE" "/etc/nginx/sites-enabled/_dashboard"
     fi
-    manifest_add "HOST_ENTRY" "projetos.test"
-    sudo -u "$USER_NAME" mkcert -install 2>/dev/null
+    manifest_add "HOST_ENTRY" "$DASHBOARD_DOMAIN"
     
     if [ "$INSTALL_MAILPIT" = true ]; then
         info "Instalando Mailpit..."
@@ -1097,7 +1113,7 @@ finalize_installation() {
     info "Para começar, abra um NOVO terminal ou execute: source $RC_FILE"
     echo ""
     info "📌 URLs Úteis:"
-    echo "  - Dashboard de Projetos..: http://projetos.test"
+    echo "  - Dashboard de Projetos..: https://projetos.test"
     if [ "$DB_CHOICE" = "3" ]; then
         echo "  - pgAdmin4...............: http://$SERVER_IP/pgadmin4 (Email: admin@example.com, Senha: ${DB_ROOT_PASS})"
     else
