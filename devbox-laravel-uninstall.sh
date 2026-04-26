@@ -33,6 +33,9 @@ shell_config_exists=false
 config_files_to_remove=()
 mailpit_installed=false
 asdf_installed=false
+PURGE_STACK_PACKAGES=false
+PURGE_STACK_EXPLICIT=false
+core_packages_to_remove=()
 
 # --- Funções de Log ---
 info() { echo -e "${YELLOW}➜ $1${NC}"; }
@@ -50,6 +53,83 @@ array_contains() {
         fi
     done
     return 1
+}
+
+show_help() {
+    echo "Uso: sudo ./devbox-laravel-uninstall.sh [OPÇÕES]"
+    echo ""
+    echo "Opções:"
+    echo "  --purge-stack       Faz purge também de PHP, Nginx, phpMyAdmin/pgAdmin e banco instalado."
+    echo "  --no-purge-stack    Não faz purge da stack principal."
+    echo "  --help              Mostra esta mensagem de ajuda."
+    exit 0
+}
+
+parse_arguments() {
+    for arg in "$@"; do
+        case "$arg" in
+            --help) show_help ;;
+            --purge-stack)
+                PURGE_STACK_PACKAGES=true
+                PURGE_STACK_EXPLICIT=true
+                ;;
+            --no-purge-stack)
+                PURGE_STACK_PACKAGES=false
+                PURGE_STACK_EXPLICIT=true
+                ;;
+        esac
+    done
+}
+
+collect_core_packages() {
+    core_packages_to_remove=()
+    local core_candidates=(
+        nginx phpmyadmin pgadmin4-web mariadb-server mysql-server postgresql postgresql-contrib
+    )
+    local installed_php_packages
+    installed_php_packages="$(dpkg-query -W -f='${Package}\n' 'php*' 2>/dev/null | grep -E '^php[0-9]+\.[0-9]+')"
+
+    local pkg
+    for pkg in "${core_candidates[@]}"; do
+        if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
+            core_packages_to_remove+=("$pkg")
+        fi
+    done
+
+    if [ -n "$installed_php_packages" ]; then
+        while IFS= read -r pkg; do
+            [ -n "$pkg" ] || continue
+            if ! array_contains "$pkg" "${core_packages_to_remove[@]}"; then
+                core_packages_to_remove+=("$pkg")
+            fi
+        done <<< "$installed_php_packages"
+    fi
+}
+
+resolve_stack_purge_choice() {
+    if [ ${#core_packages_to_remove[@]} -eq 0 ]; then
+        return
+    fi
+
+    if [ "$PURGE_STACK_EXPLICIT" = false ]; then
+        read -p "Deseja fazer purge da stack principal (PHP, Nginx, phpMyAdmin/pgAdmin e banco)? (s/N): " -n 1 -r
+        echo
+        if [[ $REPLY =~ ^[Ss]$ ]]; then
+            PURGE_STACK_PACKAGES=true
+        else
+            PURGE_STACK_PACKAGES=false
+        fi
+    fi
+
+    if [ "$PURGE_STACK_PACKAGES" = true ]; then
+        local pkg
+        for pkg in "${core_packages_to_remove[@]}"; do
+            if ! array_contains "$pkg" "${packages_to_remove[@]}"; then
+                packages_to_remove+=("$pkg")
+            fi
+        done
+        info "Purge da stack principal ativado."
+    fi
 }
 
 # Reúne todos os componentes instalados
@@ -107,6 +187,8 @@ gather_items_to_remove() {
     else
         warning "Manifesto de instalação não encontrado. Entrando em modo conservador."
     fi
+
+    collect_core_packages
 
     # Detecta projetos Laravel existentes baseados nos ficheiros de configuração do Nginx
     for conf_file in /etc/nginx/conf.d/*.conf /etc/nginx/sites-available/*; do
@@ -237,6 +319,8 @@ handle_detected_projects() {
 
 # Mostra um resumo e pede confirmação
 show_summary_and_confirm() {
+    resolve_stack_purge_choice
+
     # Lida com projetos detetados de forma interativa
     if [ ${#detected_projects[@]} -gt 0 ]; then
         handle_detected_projects
@@ -431,6 +515,7 @@ remove_data_dirs() {
 main() {
     if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root (sudo)."; fi
 
+    parse_arguments "$@"
     gather_items_to_remove
     show_summary_and_confirm
 
@@ -451,6 +536,6 @@ main() {
 }
 
 # --- Ponto de Entrada ---
-main
+main "$@"
 
 
