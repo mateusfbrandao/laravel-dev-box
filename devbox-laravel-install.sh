@@ -993,6 +993,19 @@ if (file_exists($projectsListFile)) {
 </head>
 <body>
     <h1>🚀 Dashboard Laravel Dev Box</h1>
+    <h2>Links Rápidos</h2>
+    <p>
+        <a href="https://projetos.test/phpinfo.php" target="_blank">phpinfo()</a> |
+        <?php if ($phpMyAdminInstalled): ?>
+            <a href="http://pma.test" target="_blank">phpMyAdmin</a> |
+        <?php endif; ?>
+        <?php if ($pgAdminInstalled): ?>
+            <a href="http://<?php echo htmlspecialchars($_SERVER['SERVER_ADDR'] ?? '127.0.0.1'); ?>/pgadmin4" target="_blank">pgAdmin4</a> |
+        <?php endif; ?>
+        <?php if ($mailpitInstalled): ?>
+            <a href="http://localhost:8025" target="_blank">Mailpit</a> |
+        <?php endif; ?>
+    </p>
     <h2>Versões do Ambiente</h2>
     <p>
         PHP: <?php echo htmlspecialchars($versions['PHP_VERSION_INSTALLED'] ?? 'N/A'); ?> |
@@ -1012,19 +1025,6 @@ if (file_exists($projectsListFile)) {
                 <span><?=$p["url"]?></span>
             </li>
         <?php endforeach; endif; ?>
-    </ul>
-    <h2>Ferramentas</h2>
-    <ul>
-        <?php if ($phpMyAdminInstalled): ?>
-            <li><a href="http://pma.test" target="_blank">Abrir phpMyAdmin</a></li>
-        <?php endif; ?>
-        <?php if ($pgAdminInstalled): ?>
-            <li><a href="http://<?php echo htmlspecialchars($_SERVER['SERVER_ADDR'] ?? '127.0.0.1'); ?>/pgadmin4" target="_blank">Abrir pgAdmin4</a></li>
-        <?php endif; ?>
-        <li><a href="https://projetos.test/phpinfo.php" target="_blank">Abrir phpinfo()</a></li>
-        <?php if ($mailpitInstalled): ?>
-            <li><a href="http://localhost:8025" target="_blank">Abrir Mailpit</a></li>
-        <?php endif; ?>
     </ul>
 </body>
 </html>
