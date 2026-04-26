@@ -111,6 +111,10 @@ Após a instalação, os seguintes comandos estarão disponíveis em seu termina
 - `laravel-new <nome-do-projeto>`
   - Cria um projeto Laravel completo, incluindo configuração do banco de dados, Nginx e certificado SSL.
 
+- `laravel-import <caminho-do-projeto> [dominio.test]`
+  - Importa um projeto Laravel já existente e cria automaticamente vhost no Nginx, entrada no `hosts`, certificado HTTPS e registro no dashboard.
+  - Exemplo: `laravel-import /home/mateus/Projetos/minha-api` ou `laravel-import minha-api api.local.test`.
+
 - `laravel-remove <nome-do-projeto>`
   - Remove um projeto, limpando as configurações do Nginx e do arquivo `hosts`.
 

@@ -657,23 +657,6 @@ cp .env.example .env
 
 if [ "$DB_CONNECTION" == "pgsql" ]; then DB_PORT=5432; else DB_PORT=3306; fi
 
-awk -v conn="$DB_CONNECTION" \
-    -v host="127.0.0.1" \
-    -v port="$DB_PORT" \
-    -v db="$DB_NAME" \
-    -v user="$DB_USERNAME" \
-    -v pass="$DB_PASSWORD" \
-'
-BEGIN {OFS="="}
-/^(#\s*)?DB_CONNECTION=/    {print "DB_CONNECTION", conn; next}
-/^(#\s*)?DB_HOST=/          {print "DB_HOST", host; next}
-/^(#\s*)?DB_PORT=/          {print "DB_PORT", port; next}
-/^(#\s*)?DB_DATABASE=/      {print "DB_DATABASE", db; next}
-/^(#\s*)?DB_USERNAME=/      {print "DB_USERNAME", user; next}
-/^(#\s*)?DB_PASSWORD=/      {print "DB_PASSWORD", "\"" pass "\""; next}
-{print}
-' .env.example > .env
-
 set_env_value() {
     local key="$1"
     local value="$2"
@@ -753,6 +736,119 @@ echo "      php artisan migrate"
 #   3. Abra no seu editor de código:
 #      code . (ou phpstorm .)"
 
+EOF
+    # Script laravel-import
+    sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/laravel-import" > /dev/null << 'EOF'
+#!/bin/bash
+set -euo pipefail
+
+PROJECT_PATH_INPUT="${1:-}"
+DOMAIN_INPUT="${2:-}"
+if [ -z "$PROJECT_PATH_INPUT" ]; then
+    echo "❌ Uso: laravel-import <caminho-do-projeto> [dominio.test]"
+    exit 1
+fi
+
+USER_NAME=$(whoami)
+USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+PATHS_CONFIG_FILE="$USER_HOME/.config/devbox/paths.conf"
+PROJECTS_LIST_FILE="$USER_HOME/.config/devbox/projects.list"
+
+if [ -f "$PATHS_CONFIG_FILE" ]; then
+    # shellcheck source=/dev/null
+    source "$PATHS_CONFIG_FILE"
+else
+    PROJECTS_DIR="$USER_HOME/Projetos"
+fi
+
+if [[ "$PROJECT_PATH_INPUT" = /* ]]; then
+    PROJECT_DIR="$PROJECT_PATH_INPUT"
+else
+    PROJECT_DIR="$PROJECTS_DIR/$PROJECT_PATH_INPUT"
+fi
+
+if [ ! -d "$PROJECT_DIR" ]; then
+    echo "❌ Diretório não encontrado: $PROJECT_DIR"
+    exit 1
+fi
+
+if [ ! -f "$PROJECT_DIR/artisan" ] || [ ! -d "$PROJECT_DIR/public" ]; then
+    echo "❌ O caminho informado não parece um projeto Laravel válido."
+    echo "   Esperado: arquivos 'artisan' e diretório 'public/'."
+    exit 1
+fi
+
+PROJECT_NAME=$(basename "$PROJECT_DIR")
+DOMAIN="${DOMAIN_INPUT:-$PROJECT_NAME.test}"
+
+echo "⚙️  Importando projeto '$PROJECT_NAME'..."
+echo "   - Diretório: $PROJECT_DIR"
+echo "   - Domínio..: $DOMAIN"
+
+echo "⚙️  Configurando Nginx..."
+if grep -Eq '^\s*include\s+/etc/nginx/conf\.d/\*\.conf;' /etc/nginx/nginx.conf; then
+    NGINX_CONF="/etc/nginx/conf.d/${PROJECT_NAME}.conf"
+    sudo mkdir -p /etc/nginx/conf.d
+else
+    NGINX_CONF="/etc/nginx/sites-available/${PROJECT_NAME}"
+    sudo mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
+fi
+
+PHP_FPM_SOCK_PATH="/run/php/php$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')-fpm.sock"
+sudo tee "$NGINX_CONF" > /dev/null << EOFF
+server {
+    listen 80;
+    server_name $DOMAIN;
+    return 301 https://\$host\$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name $DOMAIN;
+    root $PROJECT_DIR/public;
+    index index.php;
+    charset utf-8;
+
+    ssl_certificate $PROJECT_DIR/$DOMAIN.pem;
+    ssl_certificate_key $PROJECT_DIR/$DOMAIN-key.pem;
+
+    location / {
+        try_files \$uri \$uri/ /index.php?\$query_string;
+    }
+
+    location ~ \.php\$ {
+        include snippets/fastcgi-php.conf;
+        fastcgi_pass unix:$PHP_FPM_SOCK_PATH;
+    }
+}
+EOFF
+
+if [[ "$NGINX_CONF" == /etc/nginx/sites-available/* ]]; then
+    sudo ln -sf "$NGINX_CONF" "/etc/nginx/sites-enabled/${PROJECT_NAME}"
+fi
+
+if ! grep -Eq "^[[:space:]]*127\\.0\\.0\\.1[[:space:]]+${DOMAIN}([[:space:]]|$)" /etc/hosts; then
+    echo "127.0.0.1    ${DOMAIN} # devbox-managed" | sudo tee -a /etc/hosts > /dev/null
+fi
+
+echo "🔒 Gerando certificado HTTPS..."
+if ! command -v mkcert >/dev/null 2>&1; then
+    echo "❌ mkcert não encontrado. Reinstale o devbox ou instale o pacote mkcert."
+    exit 1
+fi
+mkcert -install >/dev/null 2>&1 || true
+mkcert -cert-file "$PROJECT_DIR/$DOMAIN.pem" -key-file "$PROJECT_DIR/$DOMAIN-key.pem" "$DOMAIN" >/dev/null 2>&1
+
+sudo nginx -t && sudo systemctl reload nginx
+
+touch "$PROJECTS_LIST_FILE"
+if ! grep -Fxq "$PROJECT_NAME" "$PROJECTS_LIST_FILE"; then
+    echo "$PROJECT_NAME" >> "$PROJECTS_LIST_FILE"
+fi
+
+echo ""
+echo "✅ Projeto '$PROJECT_NAME' importado com sucesso!"
+echo "   Acesse: https://$DOMAIN"
 EOF
     # Script laravel-remove
     sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/laravel-remove" > /dev/null << 'EOF'
@@ -1201,7 +1297,7 @@ finalize_installation() {
     fi
     echo ""
     info "📌 Comandos Disponíveis:"
-    echo "  - laravel-new, laravel-remove, laravel-list, db-backup"
+    echo "  - laravel-new, laravel-import, laravel-remove, laravel-list, db-backup"
     echo "  - laravel-php-switch <versao>: Alterna a versão do PHP (ex: 8.2)."
     echo ""
     info "Log da instalação: $LOG_DIR/install_laravel_devbox.log"
@@ -1246,6 +1342,7 @@ main() {
     install_composer
     install_helper_scripts
     manifest_add "SCRIPT" "$SCRIPTS_DIR/laravel-new"
+    manifest_add "SCRIPT" "$SCRIPTS_DIR/laravel-import"
     manifest_add "SCRIPT" "$SCRIPTS_DIR/laravel-remove"
     manifest_add "SCRIPT" "$SCRIPTS_DIR/laravel-list"
     manifest_add "SCRIPT" "$SCRIPTS_DIR/laravel-php-switch"
