@@ -429,7 +429,7 @@ remove_data_dirs() {
 
 # --- Função Principal (Main) ---
 main() {
-    if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root."; fi
+    if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root (sudo)."; fi
 
     gather_items_to_remove
     show_summary_and_confirm
