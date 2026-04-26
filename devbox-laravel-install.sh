@@ -1090,8 +1090,10 @@ EOF
 
 # Finaliza a instalação
 finalize_installation() {
-    info "Definindo PHP $PHP_VERSION como padrão..."
-    sudo update-alternatives --set php "/usr/bin/php${PHP_VERSION}"
+    if [ ${#PHP_VERSIONS_TO_INSTALL[@]} -gt 1 ]; then
+        info "Definindo PHP $PHP_VERSION como padrão..."
+        sudo update-alternatives --set php "/usr/bin/php${PHP_VERSION}"
+    fi
     info "Habilitando e reiniciando serviços..."
     systemctl enable nginx "$DB_SERVICE_NAME" > /dev/null
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl enable "php${version}-fpm" > /dev/null; done
@@ -1164,8 +1166,10 @@ main() {
     for pkg in "${PACKAGES_INSTALLED_BY_SCRIPT[@]}"; do
         manifest_add "PACKAGE" "$pkg"
     done
-    # Define a versão padrão do PHP antes de instalar o composer
-    sudo update-alternatives --set php "/usr/bin/php${PHP_VERSION}"
+    # Só define manualmente o padrão quando há múltiplas versões instaladas.
+    if [ ${#PHP_VERSIONS_TO_INSTALL[@]} -gt 1 ]; then
+        sudo update-alternatives --set php "/usr/bin/php${PHP_VERSION}"
+    fi
     install_asdf_and_node
     configure_php_fpm
     configure_database

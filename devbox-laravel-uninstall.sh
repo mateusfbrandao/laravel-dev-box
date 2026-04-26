@@ -393,9 +393,17 @@ remove_nginx_sites() {
 remove_cronjob() {
     if [ "$cronjob_exists" = true ]; then
         info "Removendo agendamento de backup do cron..."
-        # Redireciona o stderr para /dev/null para ignorar a mensagem "no crontab"
-        # e garante que o comando não bloqueie se não houver saída.
-        (crontab -l -u "$USER_NAME" 2>/dev/null | grep -v 'db-backup') | crontab -u "$USER_NAME" -
+        local tmp_cron
+        tmp_cron="$(mktemp)"
+        if crontab -l -u "$USER_NAME" > "$tmp_cron" 2>/dev/null; then
+            sed -i '/db-backup/d' "$tmp_cron"
+            if [ -s "$tmp_cron" ]; then
+                crontab -u "$USER_NAME" "$tmp_cron"
+            else
+                crontab -u "$USER_NAME" -r 2>/dev/null || true
+            fi
+        fi
+        rm -f "$tmp_cron"
         success "Agendamento do cron removido."
     fi
 }
