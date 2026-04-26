@@ -231,8 +231,8 @@ gather_items_to_remove() {
         fi
     done
 
-    if grep -q "pma.test" /etc/hosts && ! array_contains "pma.test" "${hosts_entries_to_remove[@]}"; then hosts_entries_to_remove+=("pma.test"); fi
-    if grep -q "projetos.test" /etc/hosts && ! array_contains "projetos.test" "${hosts_entries_to_remove[@]}"; then hosts_entries_to_remove+=("projetos.test"); fi
+    if grep -Eq "^[[:space:]]*127\\.0\\.0\\.1[[:space:]]+pma\\.test[[:space:]]+# devbox-managed[[:space:]]*$" /etc/hosts && ! array_contains "pma.test" "${hosts_entries_to_remove[@]}"; then hosts_entries_to_remove+=("pma.test"); fi
+    if grep -Eq "^[[:space:]]*127\\.0\\.0\\.1[[:space:]]+projetos\\.test[[:space:]]+# devbox-managed[[:space:]]*$" /etc/hosts && ! array_contains "projetos.test" "${hosts_entries_to_remove[@]}"; then hosts_entries_to_remove+=("projetos.test"); fi
     if [ "$cronjob_exists" = false ] && crontab -l -u "$USER_NAME" 2>/dev/null | grep -q 'db-backup'; then cronjob_exists=true; fi
 
     for rcfile in "$USER_HOME/.bashrc" "$USER_HOME/.zshrc"; do
@@ -379,7 +379,7 @@ remove_nginx_sites() {
             rm -f "$file"
         done
         for entry in "${hosts_entries_to_remove[@]}"; do
-            sed -i "/$entry/d" /etc/hosts
+            sed -i "\|^[[:space:]]*127\\.0\\.0\\.1[[:space:]]\\+${entry}[[:space:]]\\+# devbox-managed[[:space:]]*$|d" /etc/hosts
         done
         warning "As configurações de projetos individuais do Nginx não foram tocadas."
         if systemctl is-active --quiet nginx; then
