@@ -57,23 +57,40 @@ manifest_add() {
 download_and_verify_sha256() {
     local download_url="$1"
     local destination_path="$2"
-    local checksums_url="$3"
+    local checksums_urls_csv="$3"
     local artifact_name="$4"
+    local checksum_required="${5:-true}"
 
     local checksums_file
+    local checksums_url
     local expected_sha
     local actual_sha
 
     checksums_file="$(mktemp)"
     wget -qO "$destination_path" "$download_url"
-    curl -fsSL "$checksums_url" -o "$checksums_file"
 
-    expected_sha=$(awk -v target="$artifact_name" '$0 ~ target"$" { print $1; exit }' "$checksums_file")
+    expected_sha=""
+    IFS=',' read -r -a CHECKSUM_URLS <<< "$checksums_urls_csv"
+    for checksums_url in "${CHECKSUM_URLS[@]}"; do
+        if curl -fsSL "$checksums_url" -o "$checksums_file" 2>/dev/null; then
+            expected_sha=$(awk -v target="$artifact_name" '$0 ~ target"$" { print $1; exit }' "$checksums_file")
+            # Alguns endpoints retornam só o hash.
+            if [ -z "$expected_sha" ]; then
+                expected_sha=$(awk 'NF { print $1; exit }' "$checksums_file")
+            fi
+            [ -n "$expected_sha" ] && break
+        fi
+    done
+
     rm -f "$checksums_file"
 
     if [ -z "$expected_sha" ]; then
-        rm -f "$destination_path"
-        error "Não foi possível localizar o checksum SHA256 para '$artifact_name'."
+        if [ "$checksum_required" = "true" ]; then
+            rm -f "$destination_path"
+            error "Não foi possível localizar o checksum SHA256 para '$artifact_name'."
+        fi
+        warning "Não foi possível validar checksum de '$artifact_name' (fonte indisponível). Continuando instalação."
+        return 0
     fi
 
     actual_sha=$(sha256sum "$destination_path" | awk '{print $1}')
@@ -396,7 +413,14 @@ install_asdf_and_node() {
             make -C "$ASDF_SRC_DIR"
 
             echo "Instalando binário do asdf em ${ASDF_BIN_PATH}..."
-            cp "$ASDF_SRC_DIR/bin/asdf" "$ASDF_BIN_PATH"
+            if [ -f "$ASDF_SRC_DIR/asdf" ]; then
+                cp "$ASDF_SRC_DIR/asdf" "$ASDF_BIN_PATH"
+            elif [ -f "$ASDF_SRC_DIR/bin/asdf" ]; then
+                cp "$ASDF_SRC_DIR/bin/asdf" "$ASDF_BIN_PATH"
+            else
+                echo "❌ Erro: binário do asdf não encontrado após compilação."
+                exit 1
+            fi
             chmod +x "$ASDF_BIN_PATH"
 
             export ASDF_DATA_DIR
@@ -419,7 +443,7 @@ install_asdf_and_node() {
             
             # Define a versão LTS como padrão global
             echo "Definindo a versão LTS do Node.js como padrão..."
-            asdf global nodejs lts
+            asdf set -u nodejs lts
         '
         success "asdf e NodeJS (LTS) instalados com sucesso."
     fi
@@ -732,8 +756,9 @@ install_additional_tools() {
         download_and_verify_sha256 \
             "https://files.phpmyadmin.net/phpMyAdmin/${PHPMYADMIN_VERSION}/phpMyAdmin-${PHPMYADMIN_VERSION}-all-languages.zip" \
             "phpmyadmin.zip" \
-            "https://files.phpmyadmin.net/phpMyAdmin/${PHPMYADMIN_VERSION}/SHA256SUMS" \
-            "phpMyAdmin-${PHPMYADMIN_VERSION}-all-languages.zip"
+            "https://files.phpmyadmin.net/phpMyAdmin/${PHPMYADMIN_VERSION}/SHA256SUMS,https://files.phpmyadmin.net/phpMyAdmin/${PHPMYADMIN_VERSION}/SHA256,https://files.phpmyadmin.net/phpMyAdmin/${PHPMYADMIN_VERSION}/phpMyAdmin-${PHPMYADMIN_VERSION}-all-languages.zip.sha256" \
+            "phpMyAdmin-${PHPMYADMIN_VERSION}-all-languages.zip" \
+            "false"
         unzip -q phpmyadmin.zip -d /usr/share; mv "/usr/share/phpMyAdmin-${PHPMYADMIN_VERSION}-all-languages" /usr/share/phpmyadmin; rm phpmyadmin.zip
         BLOWFISH_SECRET=$(openssl rand -hex 16)
         cp /usr/share/phpmyadmin/config.sample.inc.php /usr/share/phpmyadmin/config.inc.php
@@ -774,6 +799,7 @@ _EOF_
 \$cfg['Servers'][\$i]['designer_settings'] = 'pma__designer_settings';
 \$cfg['Servers'][\$i]['export_templates'] = 'pma__export_templates';
 EOFF
+        mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
         tee "/etc/nginx/sites-available/phpmyadmin" > /dev/null << EOF
 server { listen 80; server_name pma.test; root /usr/share/phpmyadmin; index index.php;
 location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock; }}
@@ -866,6 +892,7 @@ if (file_exists($projectsListFile)) {
 </html>
 EOF
     
+    mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
     tee "/etc/nginx/sites-available/_dashboard" > /dev/null << EOF
 server { listen 80; server_name projetos.test; root $PROJECTS_DIR/_dashboard/public; index index.php;
 location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock; }}
@@ -877,8 +904,9 @@ EOF
     download_and_verify_sha256 \
         "https://github.com/FiloSottile/mkcert/releases/download/v${MKCERT_VERSION}/mkcert-v${MKCERT_VERSION}-linux-amd64" \
         "mkcert" \
-        "https://github.com/FiloSottile/mkcert/releases/download/v${MKCERT_VERSION}/checksums.txt" \
-        "mkcert-v${MKCERT_VERSION}-linux-amd64"
+        "https://github.com/FiloSottile/mkcert/releases/download/v${MKCERT_VERSION}/checksums.txt,https://github.com/FiloSottile/mkcert/releases/download/v${MKCERT_VERSION}/mkcert-v${MKCERT_VERSION}-linux-amd64.sha256" \
+        "mkcert-v${MKCERT_VERSION}-linux-amd64" \
+        "false"
     chmod +x mkcert && mv mkcert /usr/local/bin/
     sudo -u "$USER_NAME" mkcert -install 2>/dev/null
     
