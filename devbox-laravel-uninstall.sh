@@ -109,14 +109,24 @@ gather_items_to_remove() {
     fi
 
     # Detecta projetos Laravel existentes baseados nos ficheiros de configuração do Nginx
-    if [ -d /etc/nginx/sites-available ]; then
+    for conf_file in /etc/nginx/conf.d/*.conf /etc/nginx/sites-available/*; do
+        [ -f "$conf_file" ] || continue
+        project_name="$(basename "$conf_file")"
+        project_name="${project_name%.conf}"
+        # Ignora ficheiros de configuração padrão/ferramentas
+        if [[ "$project_name" != "default" && "$project_name" != "_dashboard" && "$project_name" != "phpmyadmin" ]]; then
+            detected_projects+=("$project_name")
+        fi
+    done
+
+    # Compatibilidade para estruturas sem *.conf em conf.d
+    if [ "${#detected_projects[@]}" -eq 0 ] && [ -d /etc/nginx/sites-available ]; then
         for conf_file in /etc/nginx/sites-available/*; do
+            [ -f "$conf_file" ] || continue
             project_name=$(basename "$conf_file")
             # Ignora ficheiros de configuração padrão/ferramentas
             if [[ "$project_name" != "default" && "$project_name" != "_dashboard" && "$project_name" != "phpmyadmin" ]]; then
-                if [ -f "$conf_file" ]; then
-                    detected_projects+=("$project_name")
-                fi
+                detected_projects+=("$project_name")
             fi
         done
     fi
@@ -132,6 +142,9 @@ gather_items_to_remove() {
     done
 
     for site in _dashboard phpmyadmin; do
+        if [ -f "/etc/nginx/conf.d/${site}.conf" ] && ! array_contains "/etc/nginx/conf.d/${site}.conf" "${nginx_files_to_remove[@]}"; then
+            nginx_files_to_remove+=("/etc/nginx/conf.d/${site}.conf")
+        fi
         if [ -f "/etc/nginx/sites-enabled/$site" ] && ! array_contains "/etc/nginx/sites-enabled/$site" "${nginx_files_to_remove[@]}"; then
             nginx_files_to_remove+=("/etc/nginx/sites-enabled/$site")
         fi
@@ -288,7 +301,7 @@ remove_nginx_sites() {
         for entry in "${hosts_entries_to_remove[@]}"; do
             sed -i "/$entry/d" /etc/hosts
         done
-        warning "As configurações de projetos individuais em /etc/nginx/sites-available não foram tocadas."
+        warning "As configurações de projetos individuais do Nginx não foram tocadas."
         if systemctl is-active --quiet nginx; then
             nginx -t && systemctl reload nginx
         fi

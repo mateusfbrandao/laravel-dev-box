@@ -582,7 +582,7 @@ BEGIN {OFS="="}
 rm -f database/database.sqlite
 
 echo "⚙️  Configurando Nginx..."
-NGINX_CONF="/etc/nginx/sites-available/$PROJECT_NAME"
+NGINX_CONF="/etc/nginx/conf.d/${PROJECT_NAME}.conf"
 PHP_FPM_SOCK_PATH="/run/php/php$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')-fpm.sock"
 sudo tee "$NGINX_CONF" > /dev/null << EOFF
 server { listen 80; server_name $DOMAIN; root $PROJECT_DIR/public; index index.php; charset utf-8;
@@ -590,7 +590,7 @@ location / { try_files \$uri \$uri/ /index.php?\$query_string; }
 location ~ \.php\$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:$PHP_FPM_SOCK_PATH; }}
 EOFF
 
-sudo ln -sf "$NGINX_CONF" /etc/nginx/sites-enabled/
+sudo mkdir -p /etc/nginx/conf.d
 grep -q "$DOMAIN" /etc/hosts || echo "127.0.0.1    $DOMAIN" | sudo tee -a /etc/hosts > /dev/null
 
 echo "🔒 Gerando certificado HTTPS..."
@@ -632,6 +632,7 @@ if [ -f "$PATHS_CONFIG_FILE" ]; then source "$PATHS_CONFIG_FILE"; else PROJECTS_
 PROJECT_DIR="$PROJECTS_DIR/$PROJECT_NAME"
 DOMAIN="$PROJECT_NAME.test"
 echo "🔥 Removendo o projeto: $PROJECT_NAME..."
+sudo rm -f "/etc/nginx/conf.d/${PROJECT_NAME}.conf"
 sudo rm -f "/etc/nginx/sites-enabled/$PROJECT_NAME"
 sudo rm -f "/etc/nginx/sites-available/$PROJECT_NAME"
 sudo sed -i "/$DOMAIN/d" /etc/hosts
@@ -689,7 +690,7 @@ echo "🔄 Alternando para PHP $NEW_VERSION..."
 sudo update-alternatives --set php "/usr/bin/php${NEW_VERSION}"
 
 echo "🔧 Atualizando configurações do Nginx..."
-for conf_file in /etc/nginx/sites-available/*; do
+for conf_file in /etc/nginx/conf.d/*.conf /etc/nginx/sites-available/*; do
     [ -f "$conf_file" ] || continue
     sudo sed -Ei "s/php[0-9]+\.[0-9]+-fpm\.sock/php${NEW_VERSION}-fpm.sock/g" "$conf_file"
 done
@@ -799,15 +800,13 @@ _EOF_
 \$cfg['Servers'][\$i]['designer_settings'] = 'pma__designer_settings';
 \$cfg['Servers'][\$i]['export_templates'] = 'pma__export_templates';
 EOFF
-        mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
-        tee "/etc/nginx/sites-available/phpmyadmin" > /dev/null << EOF
+        mkdir -p /etc/nginx/conf.d /etc/nginx/sites-available /etc/nginx/sites-enabled
+        tee "/etc/nginx/conf.d/phpmyadmin.conf" > /dev/null << EOF
 server { listen 80; server_name pma.test; root /usr/share/phpmyadmin; index index.php;
 location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock; }}
 EOF
-        ln -sf /etc/nginx/sites-available/phpmyadmin /etc/nginx/sites-enabled/
         grep -q "pma.test" /etc/hosts || echo "127.0.0.1    pma.test" | tee -a /etc/hosts > /dev/null
-        manifest_add "NGINX_FILE" "/etc/nginx/sites-available/phpmyadmin"
-        manifest_add "NGINX_FILE" "/etc/nginx/sites-enabled/phpmyadmin"
+        manifest_add "NGINX_FILE" "/etc/nginx/conf.d/phpmyadmin.conf"
         manifest_add "HOST_ENTRY" "pma.test"
         success "phpMyAdmin instalado em http://pma.test"
     fi
@@ -892,14 +891,13 @@ if (file_exists($projectsListFile)) {
 </html>
 EOF
     
-    mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
-    tee "/etc/nginx/sites-available/_dashboard" > /dev/null << EOF
+    mkdir -p /etc/nginx/conf.d /etc/nginx/sites-available /etc/nginx/sites-enabled
+    tee "/etc/nginx/conf.d/_dashboard.conf" > /dev/null << EOF
 server { listen 80; server_name projetos.test; root $PROJECTS_DIR/_dashboard/public; index index.php;
 location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock; }}
 EOF
-    ln -sf /etc/nginx/sites-available/_dashboard /etc/nginx/sites-enabled/; grep -q "projetos.test" /etc/hosts || echo "127.0.0.1    projetos.test" | tee -a /etc/hosts > /dev/null
-    manifest_add "NGINX_FILE" "/etc/nginx/sites-available/_dashboard"
-    manifest_add "NGINX_FILE" "/etc/nginx/sites-enabled/_dashboard"
+    grep -q "projetos.test" /etc/hosts || echo "127.0.0.1    projetos.test" | tee -a /etc/hosts > /dev/null
+    manifest_add "NGINX_FILE" "/etc/nginx/conf.d/_dashboard.conf"
     manifest_add "HOST_ENTRY" "projetos.test"
     download_and_verify_sha256 \
         "https://github.com/FiloSottile/mkcert/releases/download/v${MKCERT_VERSION}/mkcert-v${MKCERT_VERSION}-linux-amd64" \
