@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box - Ambiente de Desenvolvimento Completo para Ubuntu
-# Versão: 9.3 (Corrige a criação do utilizador de controlo do phpMyAdmin)
+# Versão: 11.4 (Registro de artefatos e hardening básico)
 #
 # Este script instala um ambiente completo com múltiplas versões do PHP,
 # Redis opcional e fornece ferramentas para gerenciar o fluxo de trabalho.
@@ -20,14 +20,68 @@ NC='\033[0m'
 NON_INTERACTIVE=false
 INSTALL_REDIS=false
 INSTALL_NODEJS=false
+INSTALL_MAILPIT=false
 PHP_VERSIONS_TO_INSTALL=()
 PROJECTS_DIR_INPUT=""
+MANIFEST_FILE=""
+PACKAGES_INSTALLED_BY_SCRIPT=()
+RAW_CODENAME=$(grep '^VERSION_CODENAME=' /etc/os-release | cut -d'=' -f2 | tr -d '"')
+RAW_ID=$(grep '^VERSION_ID=' /etc/os-release | cut -d'=' -f2 | tr -d '"')
+readonly VERSION_CODENAME=${RAW_CODENAME:-"unknown"}
+readonly VERSION_ID=${RAW_ID:-"0.0"}
+readonly PHPMYADMIN_VERSION="5.2.2"
+readonly MKCERT_VERSION="1.4.4"
 
 # --- Funções de Log ---
 info() { echo -e "${YELLOW}➜ $1${NC}"; }
 success() { echo -e "${GREEN}✔ $1${NC}"; }
 error() { echo -e "${RED}✖ $1${NC}"; exit 1; }
 warning() { echo -e "${RED}⚠️  $1${NC}"; }
+
+# --- Registro de artefatos instalados ---
+init_manifest() {
+    MANIFEST_FILE="$CONFIG_DIR/install.manifest"
+    sudo -u "$USER_NAME" tee "$MANIFEST_FILE" > /dev/null << EOF
+# Laravel Dev Box install manifest
+# format: TYPE|VALUE
+EOF
+}
+
+manifest_add() {
+    local entry_type="$1"
+    local entry_value="$2"
+    [ -n "$entry_value" ] || return 0
+    sudo -u "$USER_NAME" tee -a "$MANIFEST_FILE" > /dev/null <<< "${entry_type}|${entry_value}"
+}
+
+download_and_verify_sha256() {
+    local download_url="$1"
+    local destination_path="$2"
+    local checksums_url="$3"
+    local artifact_name="$4"
+
+    local checksums_file
+    local expected_sha
+    local actual_sha
+
+    checksums_file="$(mktemp)"
+    wget -qO "$destination_path" "$download_url"
+    curl -fsSL "$checksums_url" -o "$checksums_file"
+
+    expected_sha=$(awk -v target="$artifact_name" '$0 ~ target"$" { print $1; exit }' "$checksums_file")
+    rm -f "$checksums_file"
+
+    if [ -z "$expected_sha" ]; then
+        rm -f "$destination_path"
+        error "Não foi possível localizar o checksum SHA256 para '$artifact_name'."
+    fi
+
+    actual_sha=$(sha256sum "$destination_path" | awk '{print $1}')
+    if [ "$expected_sha" != "$actual_sha" ]; then
+        rm -f "$destination_path"
+        error "Falha na validação de integridade de '$artifact_name'. Download abortado."
+    fi
+}
 
 # --- Funções do Script ---
 
@@ -42,7 +96,8 @@ show_help() {
     echo "  --password=<senha>      Define a senha para o usuário root/postgres."
     echo "  --projects-dir=<caminho> Define o diretório de projetos (ex: /home/user/Projetos)."
     echo "  --redis                 Instala o Redis Server e a extensão PHP."
-    echo "  --node                  Instala o NodeJS (versão LTS) via NodeSource."
+    echo "  --node                  Instala o NodeJS (LTS) via asdf."
+    echo "  --mailpit               Instala o Mailpit para captura de e-mails."
     echo "  --help                  Mostra esta mensagem de ajuda."
     exit 0
 }
@@ -68,6 +123,7 @@ parse_arguments() {
             --projects-dir=*) PROJECTS_DIR_INPUT="${arg#*=}" ;;
             --redis) INSTALL_REDIS=true ;;
             --node) INSTALL_NODEJS=true ;;
+            --mailpit) INSTALL_MAILPIT=true ;;
             -y|--yes) NON_INTERACTIVE=true ;;
         esac
     done
@@ -76,13 +132,14 @@ parse_arguments() {
 # Mostra a introdução e pede confirmação para iniciar
 show_intro_and_confirm() {
     clear
-    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v9.3"
+    echo "🚀 Iniciando instalação do Ambiente Laravel Dev Box v11.4"
     echo "--------------------------------------------------"
     echo "Este script instalará um ambiente de desenvolvimento completo com:"
     echo "  - Múltiplas versões do PHP, Nginx, Composer"
-    echo "  - NodeJS (LTS) para compilação de assets (Opcional)"
+    echo "  - NodeJS (LTS via asdf) para compilação de assets (Opcional)"
     echo "  - MariaDB, MySQL ou PostgreSQL"
     echo "  - Redis (Opcional)"
+    echo "  - Mailpit para captura de e-mails (Opcional)"
     echo "  - Ferramentas: laravel-new, laravel-remove, laravel-list, laravel-php-switch"
     echo "--------------------------------------------------"
     
@@ -105,7 +162,7 @@ get_user_preferences() {
 
     if [ "$NON_INTERACTIVE" = true ]; then
         if [ ${#PHP_VERSIONS_TO_INSTALL[@]} -eq 0 ]; then
-            PHP_VERSIONS_TO_INSTALL=("8.3")
+            PHP_VERSIONS_TO_INSTALL=("8.4")
         fi
         PHP_VERSION=${PHP_VERSIONS_TO_INSTALL[0]}
         DB_CHOICE=${DB_CHOICE:-1}
@@ -115,15 +172,15 @@ get_user_preferences() {
         return
     fi
 
-    read -p "Qual(is) versão(ões) do PHP você deseja instalar? (ex: '8.3' ou '8.3,8.2') [Padrão: 8.3]: " PHP_INPUT
-    PHP_INPUT=${PHP_INPUT:-8.3}
+    read -r -p "Qual(is) versão(ões) do PHP você deseja instalar? (ex: '8.3' ou '8.3,8.2') [Padrão: 8.4]: " PHP_INPUT
+    PHP_INPUT=${PHP_INPUT:-8.4}
     IFS=',' read -r -a PHP_VERSIONS_TO_INSTALL <<< "$PHP_INPUT"
     PHP_VERSION=${PHP_VERSIONS_TO_INSTALL[0]}
 
-    read -p "Qual banco de dados prefere? (1: MariaDB, 2: MySQL, 3: PostgreSQL) [Padrão: 1]: " DB_CHOICE
+    read -r -p "Qual banco de dados prefere? (1: MariaDB, 2: MySQL, 3: PostgreSQL) [Padrão: 1]: " DB_CHOICE
     DB_CHOICE=${DB_CHOICE:-1}
 
-    read -sp "Digite uma senha para o usuário 'root'/'postgres' do banco de dados [Padrão: root]: " DB_ROOT_PASS
+    read -r -sp "Digite uma senha para o usuário 'root'/'postgres' do banco de dados [Padrão: root]: " DB_ROOT_PASS
     echo
     DB_ROOT_PASS=${DB_ROOT_PASS:-root}
     
@@ -133,13 +190,19 @@ get_user_preferences() {
         INSTALL_REDIS=true
     fi
 
-    read -p "Deseja instalar o NodeJS (LTS) para compilação de assets? (s/N): " -n 1 -r
+    read -p "Deseja instalar o NodeJS (via asdf) para compilação de assets? (s/N): " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Ss]$ ]]; then
         INSTALL_NODEJS=true
     fi
 
-    read -p "Qual é o caminho completo para a sua pasta de projetos? [Padrão: $USER_HOME/Projetos]: " PROJECTS_DIR_INPUT
+    read -p "Deseja instalar o Mailpit para captura de e-mails? (s/N): " -n 1 -r
+    echo
+    if [[ $REPLY =~ ^[Ss]$ ]]; then
+        INSTALL_MAILPIT=true
+    fi
+
+    read -r -p "Qual é o caminho completo para a sua pasta de projetos? [Padrão: $USER_HOME/Projetos]: " PROJECTS_DIR_INPUT
     PROJECTS_DIR_INPUT=${PROJECTS_DIR_INPUT:-"$USER_HOME/Projetos"}
 }
 
@@ -152,6 +215,7 @@ setup_variables() {
     SCRIPTS_DIR="$USER_HOME/.local/bin"
     BACKUP_DIR="$PROJECTS_DIR/Backups/DB"
     SERVER_IP=$(hostname -I | awk '{print $1}')
+    PROJECTS_LIST_FILE="$CONFIG_DIR/projects.list"
 
     if [ "$DB_CHOICE" = "1" ]; then
         DB_SERVER="mariadb-server" DB_CLIENT="mariadb-client" DB_NAME="MariaDB" DB_SERVICE_NAME="mariadb" DB_TYPE="mysql"
@@ -174,10 +238,30 @@ DB_CONNECTION=${DB_TYPE}
 DB_USERNAME=${USER_NAME}
 DB_PASSWORD=${DB_ROOT_PASS}
 EOF
+    chmod 600 "$CONFIG_DIR/db.conf"
 
     sudo -u "$USER_NAME" tee "$CONFIG_DIR/paths.conf" > /dev/null << EOF
 PROJECTS_DIR="${PROJECTS_DIR}"
 EOF
+    
+    # Captura e salva as versões dos serviços
+    PHP_VERSION_INSTALLED=$(php -v | head -n 1 | awk '{print $2}')
+    NGINX_VERSION=$(nginx -v 2>&1 | awk -F'/' '{print $2}' | awk '{print $1}')
+    DB_VERSION="N/A"
+    if [ "$DB_CHOICE" = "3" ]; then
+        DB_VERSION=$(sudo -u postgres psql -V | head -n 1 | awk '{print $3}')
+    else
+        # Método mais robusto para obter a versão do MariaDB/MySQL
+        DB_VERSION=$(dpkg-query -W -f='${Version}' "$DB_SERVER" | cut -d':' -f2 | cut -d'-' -f1)
+    fi
+
+    sudo -u "$USER_NAME" tee "$CONFIG_DIR/versions.conf" > /dev/null << EOF
+PHP_VERSION_INSTALLED=${PHP_VERSION_INSTALLED}
+NGINX_VERSION=${NGINX_VERSION}
+DB_NAME=${DB_NAME}
+DB_VERSION=${DB_VERSION}
+EOF
+    
     success "Configurações salvas em $CONFIG_DIR."
 }
 
@@ -199,54 +283,67 @@ initial_system_setup() {
         success "software-properties-common já está instalado."
     fi
 
-    # Adiciona o PPA do PHP se não existir
-    if ! grep -q -R "^deb .*ondrej/php" /etc/apt/sources.list.d/ 2>/dev/null; then
-        info "Adicionando o repositório PPA para o PHP (ppa:ondrej/php)..."
-        add-apt-repository -y ppa:ondrej/php > /dev/null
-        success "Repositório PPA do PHP adicionado."
-    else
-        success "Repositório PPA do PHP (ppa:ondrej/php) já existe."
-    fi
-    
-    if [ "$INSTALL_NODEJS" = true ]; then
-        if [ ! -f /etc/apt/sources.list.d/nodesource.list ]; then
-            info "Adicionando o repositório do NodeSource para NodeJS 20.x (LTS)..."
-            if ! dpkg-query -W -f='${Status}' curl 2>/dev/null | grep -q "ok installed"; then
-                apt-get -qq install -y curl
+    if [ "$VERSION_ID" != "26.04" ]; then
+        # Adiciona o PPA do PHP se não existir
+        if ! grep -q -R "^deb .*ondrej/php" /etc/apt/sources.list.d/ 2>/dev/null; then
+            info "Adicionando o repositório PPA para o PHP (ppa:ondrej/php)..."
+
+            # Adiciona o PPA, redirecionando o stderr para capturar erros
+            if ! add-apt-repository -y ppa:ondrej/php > /dev/null 2>&1; then
+                warning "O método padrão para adicionar o PPA falhou. Isto pode acontecer em derivados do Ubuntu."
+                info "Tentando um método alternativo de instalação manual..."
+
+                # Instala dependências para o método manual
+                apt-get -qq install -y curl gpg
+
+                info "Usando o codinome '$VERSION_CODENAME' como base para o PPA."
+
+                # Adiciona a fonte e a chave manualmente
+                echo "deb [signed-by=/usr/share/keyrings/ondrej-php.gpg] https://ppa.launchpadcontent.net/ondrej/php/ubuntu ${VERSION_CODENAME} main" | tee /etc/apt/sources.list.d/ondrej-php.list > /dev/null
+                curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x4F4EA0AAE5267A6C" | gpg --dearmor | tee /usr/share/keyrings/ondrej-php.gpg > /dev/null
+
+                # Atualiza a lista de pacotes após a adição manual
+                apt-get -qq update
             fi
-            curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - > /dev/null
-            success "Repositório do NodeSource adicionado."
+            success "Repositório PPA do PHP adicionado."
         else
-            success "Repositório do NodeSource para NodeJS já existe."
+            success "Repositório PPA do PHP (ppa:ondrej/php) já existe."
         fi
+        apt-get -qq update
     fi
     
     apt-get -qq update
 
     info "Criando diretórios de trabalho..."
     sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR" "$SCRIPTS_DIR" "$BACKUP_DIR" "$LOG_DIR" "$CONFIG_DIR"
+    # Adiciona a criação do arquivo de lista de projetos
+    sudo -u "$USER_NAME" touch "$PROJECTS_LIST_FILE"
     success "Diretórios criados."
 }
 
 # Instala todos os pacotes
 install_packages() {
     info "Verificando dependências necessárias..."
-    PACKAGES=(nginx composer git wget curl unzip libnss3-tools vim)
-    PACKAGES+=($DB_SERVER $DB_CLIENT)
+    PACKAGES=(nginx git wget curl unzip libnss3-tools vim)
+    read -r -a DB_SERVER_PACKAGES <<< "$DB_SERVER"
+    read -r -a DB_CLIENT_PACKAGES <<< "$DB_CLIENT"
+    PACKAGES+=("${DB_SERVER_PACKAGES[@]}" "${DB_CLIENT_PACKAGES[@]}")
 
     if [ "$INSTALL_REDIS" = true ]; then
         PACKAGES+=("redis-server")
     fi
 
     if [ "$INSTALL_NODEJS" = true ]; then
-        PACKAGES+=("nodejs" "build-essential")
+        # dependências para compilar addons nativos do Node, para o asdf-nodejs e para o download do asdf
+        PACKAGES+=("build-essential" "gpg" "jq")
     fi
 
     for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do
         PACKAGES+=(
-            "php$version-fpm" "php$version-cli" "php$version-curl" "php$version-mbstring"
-            "php$version-xml" "php$version-bcmath" "php$version-gd" "php$version-zip"
-            "php$version-intl" "php$version-ctype" "php$version-fileinfo" "php$version-tokenizer"
+		"php$version-common" "php$version-cli" "php$version-bcmath" "php$version-bz2" "php$version-curl" 
+		"php$version-fpm" "php$version-gd" "php$version-gmagick" "php$version-intl" "php$version-mbstring" 
+		"php$version-mysql" "php$version-pgsql" "php$version-redis" "php$version-readline" "php$version-soap" 
+		"php$version-sqlite3" "php$version-uuid" "php$version-zip" "php$version-xml"
         )
         if [ "$DB_CHOICE" = "3" ]; then PACKAGES+=("php$version-pgsql"); else PACKAGES+=("php$version-mysql"); fi
         if [ "$INSTALL_REDIS" = true ]; then PACKAGES+=("php$version-redis"); fi
@@ -264,10 +361,88 @@ install_packages() {
     if [ ${#packages_to_install[@]} -gt 0 ]; then
         info "Instalando dependências faltantes com apt-get..."
         apt-get -qq install -y "${packages_to_install[@]}"
+        PACKAGES_INSTALLED_BY_SCRIPT=("${packages_to_install[@]}")
         success "Dependências necessárias instaladas."
     else
         success "Todas as dependências principais já estão instaladas."
     fi
+}
+
+# Instala asdf e a versão LTS do Node.js
+install_asdf_and_node() {
+    if [ "$INSTALL_NODEJS" = true ]; then
+        info "Instalando a última versão do asdf e NodeJS (LTS)..."
+        # Executa a instalação como o usuário final
+        sudo -u "$USER_NAME" bash -c '
+            set -e # Encerra o sub-script se qualquer comando falhar
+
+            ASDF_DIR="${HOME}/.asdf"
+
+            if [ -d "$ASDF_DIR" ]; then
+                echo "✔ asdf já está instalado. Pulando a instalação."
+            else
+                echo "Buscando a última tag de versão do asdf..."
+                # Busca a última tag (ex: v0.14.0) da API do GitHub
+                LATEST_TAG=$(curl -s "https://api.github.com/repos/asdf-vm/asdf/releases/latest" | jq -r .tag_name)
+
+                if [ -z "$LATEST_TAG" ] || [ "$LATEST_TAG" == "null" ]; then
+                    echo "❌ Erro: Não foi possível encontrar a última tag de versão do asdf."
+                    exit 1
+                fi
+                
+                echo "Clonando asdf versão ${LATEST_TAG}..."
+                git clone https://github.com/asdf-vm/asdf.git "$ASDF_DIR" --branch "$LATEST_TAG"
+                echo "✔ asdf clonado com sucesso."
+            fi
+
+            # Carrega asdf para o ambiente atual do script
+            export PATH="$ASDF_DIR:${ASDF_DIR:-$HOME/.asdf}/shims:$PATH"
+
+            # Adiciona o plugin do Node.js se não existir
+            if ! asdf plugin-list | grep -q "nodejs"; then
+                asdf plugin add nodejs https://github.com/asdf-vm/asdf-nodejs.git
+            fi
+
+            # Instala a versão LTS mais recente do Node.js
+            echo "Instalando a versão LTS do Node.js (isto pode levar alguns minutos)..."
+            asdf install nodejs lts
+            
+            # Define a versão LTS como padrão global
+            echo "Definindo a versão LTS do Node.js como padrão..."
+            asdf global nodejs lts
+        '
+        success "asdf e NodeJS (LTS) instalados com sucesso."
+    fi
+}
+
+
+# Instala o Composer via script oficial
+install_composer() {
+    info "Baixando e instalando o Composer via script..."
+    sudo -u "$USER_NAME" bash -c '
+        php -r "copy(\"https://getcomposer.org/installer\", \"composer-setup.php\");"
+        if [ ! -f "composer-setup.php" ]; then
+            echo "❌ Falha ao baixar o instalador do Composer."
+            exit 1
+        fi
+        
+        EXPECTED_SIGNATURE="$(wget -q -O - https://composer.github.io/installer.sig)"
+        # Usa sha384sum para uma verificação de hash mais fiável
+        ACTUAL_SIGNATURE="$(sha384sum composer-setup.php | awk '\''{print $1}'\'')"
+        
+        if [ "$EXPECTED_SIGNATURE" != "$ACTUAL_SIGNATURE" ]; then
+            echo "❌ O instalador do Composer está corrompido ou o hash de verificação mudou."
+            echo "Esperado: $EXPECTED_SIGNATURE"
+            echo "Obtido:   $ACTUAL_SIGNATURE"
+            rm composer-setup.php
+            exit 1
+        fi
+        
+        php composer-setup.php --install-dir=/tmp --filename=composer.phar
+        rm composer-setup.php
+    '
+    sudo mv /tmp/composer.phar /usr/local/bin/composer
+    success "Composer instalado com sucesso."
 }
 
 # Configura o PHP-FPM para ser executado como o utilizador atual
@@ -317,6 +492,7 @@ USER_NAME=$(whoami)
 USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
 DB_CONFIG_FILE="$USER_HOME/.config/devbox/db.conf"
 PATHS_CONFIG_FILE="$USER_HOME/.config/devbox/paths.conf"
+PROJECTS_LIST_FILE="$USER_HOME/.config/devbox/projects.list"
 
 if [ ! -f "$DB_CONFIG_FILE" ] || [ ! -f "$PATHS_CONFIG_FILE" ]; then
     echo "❌ Ficheiros de configuração não encontrados. Execute o script de instalação." >&2
@@ -390,6 +566,9 @@ sudo sed -i "s|listen 80;|listen 80;\\n    listen 443 ssl;\\n    ssl_certificate
 sudo nginx -t && sudo systemctl reload nginx
 php artisan key:generate --quiet
 
+# --- Adicionado: Registra o projeto no arquivo de lista ---
+echo "$PROJECT_NAME" >> "$PROJECTS_LIST_FILE"
+
 echo ""
 echo "✅ Projeto '$PROJECT_NAME' criado com sucesso!"
 echo "   Acesse: https://$DOMAIN"
@@ -399,8 +578,8 @@ echo "   1. Acesse o diretório do projeto:"
 echo "      cd \"$PROJECT_DIR\""
 echo "   2. Execute as migrações da base de dados:"
 echo "      php artisan migrate"
-echo "   3. Abra no seu editor de código:"
-echo "      code . (ou phpstorm .)"
+#   3. Abra no seu editor de código:
+#      code . (ou phpstorm .)"
 
 EOF
     # Script laravel-remove
@@ -412,13 +591,22 @@ if [ -z "$PROJECT_NAME" ]; then echo "❌ Uso: laravel-remove <nome>"; exit 1; f
 USER_NAME=$(whoami)
 USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
 PATHS_CONFIG_FILE="$USER_HOME/.config/devbox/paths.conf"
+PROJECTS_LIST_FILE="$USER_HOME/.config/devbox/projects.list"
+
 if [ -f "$PATHS_CONFIG_FILE" ]; then source "$PATHS_CONFIG_FILE"; else PROJECTS_DIR="$USER_HOME/Projetos"; fi
 
 PROJECT_DIR="$PROJECTS_DIR/$PROJECT_NAME"
 DOMAIN="$PROJECT_NAME.test"
-echo "🔥 Removendo o projeto: $PROJECT_NAME..."; sudo rm -f "/etc/nginx/sites-enabled/$PROJECT_NAME"
-sudo rm -f "/etc/nginx/sites-available/$PROJECT_NAME"; sudo sed -i "/$DOMAIN/d" /etc/hosts
-sudo nginx -t && sudo systemctl reload nginx; echo "✅ Configurações de Nginx e hosts removidas."
+echo "🔥 Removendo o projeto: $PROJECT_NAME..."
+sudo rm -f "/etc/nginx/sites-enabled/$PROJECT_NAME"
+sudo rm -f "/etc/nginx/sites-available/$PROJECT_NAME"
+sudo sed -i "/$DOMAIN/d" /etc/hosts
+sudo nginx -t && sudo systemctl reload nginx
+echo "✅ Configurações de Nginx e hosts removidas."
+
+# --- Adicionado: Remove o projeto do arquivo de lista ---
+sed -i "/^$PROJECT_NAME$/d" "$PROJECTS_LIST_FILE"
+
 read -p "Deseja APAGAR os arquivos em '$PROJECT_DIR'? (s/N): " -n 1 -r; echo
 if [[ $REPLY =~ ^[Ss]$ ]]; then sudo rm -rf "$PROJECT_DIR"; echo "🗑️  Arquivos apagados."; fi
 EOF
@@ -428,29 +616,61 @@ EOF
 USER_NAME=$(whoami)
 USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
 PATHS_CONFIG_FILE="$USER_HOME/.config/devbox/paths.conf"
+PROJECTS_LIST_FILE="$USER_HOME/.config/devbox/projects.list"
+
+if [ ! -f "$PROJECTS_LIST_FILE" ]; then
+    echo "Nenhum projeto registrado."
+    exit 0
+fi
+
 if [ -f "$PATHS_CONFIG_FILE" ]; then source "$PATHS_CONFIG_FILE"; else PROJECTS_DIR="$USER_HOME/Projetos"; fi
 
 echo "📁 Projetos Laravel em '$PROJECTS_DIR':"
-for dir in "$PROJECTS_DIR"/*/; do
-    if [ -d "$dir" ] && [ -f "${dir}artisan" ]; then echo "✅ $(basename "$dir") → https://$(basename "$dir").test"; fi
-done
+while read -r project_name; do
+    PROJECT_DIR="$PROJECTS_DIR/$project_name"
+    if [ -d "$PROJECT_DIR" ] && [ -f "${PROJECT_DIR}/artisan" ]; then
+        echo "✅ $project_name → https://$project_name.test"
+    fi
+done < "$PROJECTS_LIST_FILE"
 EOF
     # Script laravel-php-switch
     sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/laravel-php-switch" > /dev/null << 'EOF'
 #!/bin/bash
-NEW_VERSION=$1;
+set -euo pipefail
+
+NEW_VERSION="${1:-}"
 if [ -z "$NEW_VERSION" ]; then
-    echo "❌ Uso: laravel-php-switch <versão>"; echo "Versões disponíveis:";
-    ls /usr/bin/php* | grep -oP 'php[0-9]\.[0-9]+' | sed 's/php//' | sort -u; exit 1;
+    echo "❌ Uso: laravel-php-switch <versão>"
+    echo "Versões disponíveis:"
+    compgen -c | grep -oE '^php[0-9]+\.[0-9]+$' | sed 's/php//' | sort -u
+    exit 1
 fi
-echo "🔄 Alternando para PHP $NEW_VERSION...";
-sudo update-alternatives --set php /usr/bin/php${NEW_VERSION}
-echo "🔧 Atualizando configurações do Nginx...";
-sudo find /etc/nginx/sites-available/ -type f -exec sed -i "s/php[0-9]\\.[0-9]-fpm\\.sock/php\${NEW_VERSION}-fpm.sock/g" {} +
-echo "🔄 Reiniciando serviços...";
-sudo ls /lib/systemd/system/php*-fpm.service | xargs -n 1 basename | sed 's/ph\p//' | sed 's/-fpm\.service//' | xargs -I {} sudo systemctl stop php{}-fpm.service
-sudo systemctl start php${NEW_VERSION}-fpm.service; sudo systemctl reload nginx
-php -v; echo "✅ Ambiente alterado para usar PHP $NEW_VERSION."
+
+if [ ! -x "/usr/bin/php${NEW_VERSION}" ]; then
+    echo "❌ PHP ${NEW_VERSION} não encontrado em /usr/bin/php${NEW_VERSION}"
+    exit 1
+fi
+
+echo "🔄 Alternando para PHP $NEW_VERSION..."
+sudo update-alternatives --set php "/usr/bin/php${NEW_VERSION}"
+
+echo "🔧 Atualizando configurações do Nginx..."
+for conf_file in /etc/nginx/sites-available/*; do
+    [ -f "$conf_file" ] || continue
+    sudo sed -Ei "s/php[0-9]+\.[0-9]+-fpm\.sock/php${NEW_VERSION}-fpm.sock/g" "$conf_file"
+done
+
+echo "🔄 Reiniciando serviços..."
+for service_file in /lib/systemd/system/php*-fpm.service; do
+    [ -f "$service_file" ] || continue
+    service_name="$(basename "$service_file" .service)"
+    sudo systemctl stop "$service_name" || true
+done
+sudo systemctl start "php${NEW_VERSION}-fpm.service"
+sudo systemctl reload nginx
+
+php -v
+echo "✅ Ambiente alterado para usar PHP $NEW_VERSION."
 EOF
     sudo chmod +x "$SCRIPTS_DIR"/laravel-*
     success "Scripts de ajuda instalados."
@@ -460,8 +680,21 @@ EOF
 configure_shell() {
     RC_FILE="$USER_HOME/.bashrc"
     if [[ "$(getent passwd "$USER_NAME" | cut -d: -f7)" == *"zsh"* ]]; then RC_FILE="$USER_HOME/.zshrc"; fi
-    info "Configurando PATH para o shell (em $RC_FILE)..."
+    info "Configurando PATH e asdf para o shell (em $RC_FILE)..."
+    
+    # Adiciona o PATH do Dev Box
     grep -q 'Laravel Dev Box PATH' "$RC_FILE" || printf '\n# Laravel Dev Box PATH\nexport PATH="%s/.local/bin:%s"\n' "$USER_HOME" "$PATH" | sudo -u "$USER_NAME" tee -a "$RC_FILE" > /dev/null
+
+    # Adiciona a configuração do asdf se o NodeJS foi instalado
+    if [ "$INSTALL_NODEJS" = true ]; then
+        # Usa um marcador mais robusto para verificar se a configuração já existe
+        grep -q '# ASDF Version Manager' "$RC_FILE" || sudo -u "$USER_NAME" tee -a "$RC_FILE" > /dev/null << 'EOF'
+
+# ASDF Version Manager
+export PATH="$ASDF_DIR:${ASDF_DIR:-$HOME/.asdf}/shims:$PATH"
+
+EOF
+    fi
     success "Configurações de shell adicionadas."
 }
 
@@ -485,8 +718,12 @@ install_additional_tools() {
         info "Instalando e configurando o phpMyAdmin..."
         rm -f phpmyadmin.zip
         rm -rf /usr/share/phpmyadmin /usr/share/phpMyAdmin-*-all-languages
-        wget -qO phpmyadmin.zip https://files.phpmyadmin.net/phpMyAdmin/5.2.2/phpMyAdmin-5.2.2-all-languages.zip
-        unzip -q phpmyadmin.zip -d /usr/share; mv /usr/share/phpMyAdmin-5.2.2-all-languages /usr/share/phpmyadmin; rm phpmyadmin.zip
+        download_and_verify_sha256 \
+            "https://files.phpmyadmin.net/phpMyAdmin/${PHPMYADMIN_VERSION}/phpMyAdmin-${PHPMYADMIN_VERSION}-all-languages.zip" \
+            "phpmyadmin.zip" \
+            "https://files.phpmyadmin.net/phpMyAdmin/${PHPMYADMIN_VERSION}/SHA256SUMS" \
+            "phpMyAdmin-${PHPMYADMIN_VERSION}-all-languages.zip"
+        unzip -q phpmyadmin.zip -d /usr/share; mv "/usr/share/phpMyAdmin-${PHPMYADMIN_VERSION}-all-languages" /usr/share/phpmyadmin; rm phpmyadmin.zip
         BLOWFISH_SECRET=$(openssl rand -hex 16)
         cp /usr/share/phpmyadmin/config.sample.inc.php /usr/share/phpmyadmin/config.inc.php
         sed -i "s#\['blowfish_secret'\] = ''#\['blowfish_secret'\] = '$BLOWFISH_SECRET'#" /usr/share/phpmyadmin/config.inc.php
@@ -532,28 +769,115 @@ location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/ph
 EOF
         ln -sf /etc/nginx/sites-available/phpmyadmin /etc/nginx/sites-enabled/
         grep -q "pma.test" /etc/hosts || echo "127.0.0.1    pma.test" | tee -a /etc/hosts > /dev/null
+        manifest_add "NGINX_FILE" "/etc/nginx/sites-available/phpmyadmin"
+        manifest_add "NGINX_FILE" "/etc/nginx/sites-enabled/phpmyadmin"
+        manifest_add "HOST_ENTRY" "pma.test"
         success "phpMyAdmin instalado em http://pma.test"
     fi
 
-    info "Instalando Dashboard, mkcert e Mailpit..."
+    info "Instalando Dashboard e mkcert..."
     sudo -u "$USER_NAME" mkdir -p "$PROJECTS_DIR/_dashboard/public"
-    DASHBOARD_PHP_CONTENT="<?php \$userHome = posix_getpwuid(posix_getuid())['dir']; \$pathsConfigFile = \$userHome . '/.config/devbox/paths.conf'; \$projectsDir = \$userHome . '/Projetos'; if (file_exists(\$pathsConfigFile)) { \$config = parse_ini_file(\$pathsConfigFile); if (isset(\$config['PROJECTS_DIR'])) { \$projectsDir = \$config['PROJECTS_DIR']; } } \$projects = []; if (is_dir(\$projectsDir)) { foreach (scandir(\$projectsDir) as \$item) { \$path = \$projectsDir . '/' . \$item; if (\$item[0] !== '.' && is_dir(\$path) && file_exists(\$path . '/artisan')) { \$projects[] = ['name' => \$item, 'url' => \"https://{\$item}.test\"]; } } } ?>"
-    sudo -u "$USER_NAME" tee "$PROJECTS_DIR/_dashboard/public/index.php" > /dev/null <<< "${DASHBOARD_PHP_CONTENT}"'<!DOCTYPE html><html lang="pt-br"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Dashboard</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:#f8f9fa;color:#343a40;max-width:800px;margin:2rem auto;padding:2rem;border-radius:.5rem;box-shadow:0 0 10px rgba(0,0,0,.05)}h1{color:#0d6efd}ul{list-style:none;padding:0}li{background:white;border:1px solid #dee2e6;padding:1rem;margin-bottom:1rem;border-radius:.3rem;display:flex;justify-content:space-between;align-items:center}a{text-decoration:none;font-weight:bold;color:#0d6efd}a:hover{text-decoration:underline}</style></head><body><h1>🚀 Projetos Laravel</h1><ul><?php if(empty($projects)):?><li>Nenhum projeto encontrado. Use <code>laravel-new</code> para criar um.</li><?php else: foreach($projects as $p):?><li><a href="<?=$p["url"]?>" target="_blank"><?=$p["name"]?></a><span><?=$p["url"]?></span></li><?php endforeach; endif;?></ul></body></html>'
+    sudo -u "$USER_NAME" tee "$PROJECTS_DIR/_dashboard/public/index.php" > /dev/null << 'EOF'
+<?php
+$userHome = posix_getpwuid(posix_getuid())['dir'];
+$configDir = $userHome . '/.config/devbox';
+$pathsConfigFile = $configDir . '/paths.conf';
+$projectsDir = $userHome . '/Projetos';
+if (file_exists($pathsConfigFile)) {
+    $config = parse_ini_file($pathsConfigFile);
+    if (isset($config['PROJECTS_DIR'])) {
+        $projectsDir = $config['PROJECTS_DIR'];
+    }
+}
+$versions = [];
+$versionsConfigFile = $configDir . '/versions.conf';
+if (file_exists($versionsConfigFile)) {
+    $versions = parse_ini_file($versionsConfigFile);
+}
+$projects = [];
+$projectsListFile = $configDir . '/projects.list';
+if (file_exists($projectsListFile)) {
+    $projectNames = file($projectsListFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    foreach ($projectNames as $name) {
+        $path = $projectsDir . '/' . $name;
+        if (is_dir($path) && file_exists($path . '/artisan')) {
+            $laravelVersion = 'N/A';
+            if (file_exists($path . '/composer.json')) {
+                $composerJson = json_decode(file_get_contents($path . '/composer.json'), true);
+                if (isset($composerJson['require']['laravel/framework'])) {
+                    $laravelVersion = $composerJson['require']['laravel/framework'];
+                }
+            }
+            $projects[] = ['name' => $name, 'url' => "https://{$name}.test", 'laravelVersion' => $laravelVersion];
+        }
+    }
+}
+?>
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #f8f9fa; color: #343a40; max-width: 800px; margin: 2rem auto; padding: 2rem; border-radius: .5rem; box-shadow: 0 0 10px rgba(0,0,0,.05); }
+        h1 { color: #0d6efd; }
+        h2 { color: #343a40; border-bottom: 1px solid #dee2e6; padding-bottom: .5rem; margin-top: 2rem; }
+        ul { list-style: none; padding: 0; }
+        li { background: white; border: 1px solid #dee2e6; padding: 1rem; margin-bottom: 1rem; border-radius: .3rem; display: flex; justify-content: space-between; align-items: center; }
+        a { text-decoration: none; font-weight: bold; color: #0d6efd; }
+        a:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+    <h1>🚀 Dashboard Laravel Dev Box</h1>
+    <h2>Versões do Ambiente</h2>
+    <p>
+        PHP: <?php echo htmlspecialchars($versions['PHP_VERSION_INSTALLED'] ?? 'N/A'); ?> |
+        NGINX: <?php echo htmlspecialchars($versions['NGINX_VERSION'] ?? 'N/A'); ?> |
+        <?php echo htmlspecialchars($versions['DB_NAME'] ?? 'Banco de Dados'); ?>: <?php echo htmlspecialchars($versions['DB_VERSION'] ?? 'N/A'); ?>
+    </p>
+    <h2>Projetos</h2>
+    <ul>
+        <?php if (empty($projects)): ?>
+            <li>Nenhum projeto encontrado. Use <code>laravel-new</code> para criar um.</li>
+        <?php else: foreach ($projects as $p): ?>
+            <li>
+                <div>
+                    <a href="<?=$p["url"]?>" target="_blank"><?=$p["name"]?></a><br>
+                    <small>Laravel: <?php echo htmlspecialchars($p['laravelVersion']); ?></small>
+                </div>
+                <span><?=$p["url"]?></span>
+            </li>
+        <?php endforeach; endif; ?>
+    </ul>
+</body>
+</html>
+EOF
     
     tee "/etc/nginx/sites-available/_dashboard" > /dev/null << EOF
 server { listen 80; server_name projetos.test; root $PROJECTS_DIR/_dashboard/public; index index.php;
 location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock; }}
 EOF
     ln -sf /etc/nginx/sites-available/_dashboard /etc/nginx/sites-enabled/; grep -q "projetos.test" /etc/hosts || echo "127.0.0.1    projetos.test" | tee -a /etc/hosts > /dev/null
-    wget -qO mkcert https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-linux-amd64
-    chmod +x mkcert && mv mkcert /usr/local/bin/; sudo -u "$USER_NAME" mkcert -install
+    manifest_add "NGINX_FILE" "/etc/nginx/sites-available/_dashboard"
+    manifest_add "NGINX_FILE" "/etc/nginx/sites-enabled/_dashboard"
+    manifest_add "HOST_ENTRY" "projetos.test"
+    download_and_verify_sha256 \
+        "https://github.com/FiloSottile/mkcert/releases/download/v${MKCERT_VERSION}/mkcert-v${MKCERT_VERSION}-linux-amd64" \
+        "mkcert" \
+        "https://github.com/FiloSottile/mkcert/releases/download/v${MKCERT_VERSION}/checksums.txt" \
+        "mkcert-v${MKCERT_VERSION}-linux-amd64"
+    chmod +x mkcert && mv mkcert /usr/local/bin/
+    sudo -u "$USER_NAME" mkcert -install 2>/dev/null
     
-    info "Instalando Mailpit..."
-    if systemctl is-active --quiet mailpit; then
-        systemctl stop mailpit
-    fi
-    bash <(curl -sL https://raw.githubusercontent.com/axllent/mailpit/develop/install.sh) > /dev/null
-    tee "/etc/systemd/system/mailpit.service" > /dev/null << 'EOF'
+    if [ "$INSTALL_MAILPIT" = true ]; then
+        info "Instalando Mailpit..."
+        if systemctl is-active --quiet mailpit; then
+            systemctl stop mailpit
+        fi
+        bash <(curl -sL https://raw.githubusercontent.com/axllent/mailpit/develop/install.sh) > /dev/null
+        tee "/etc/systemd/system/mailpit.service" > /dev/null << 'EOF'
 [Unit]
 Description=Mailpit
 After=network.target
@@ -566,8 +890,10 @@ RestartSec=5s
 [Install]
 WantedBy=multi-user.target
 EOF
-    systemctl enable mailpit > /dev/null && systemctl start mailpit
-    success "Mailpit instalado."
+        systemctl enable mailpit > /dev/null && systemctl start mailpit
+        manifest_add "MAILPIT" "true"
+        success "Mailpit instalado."
+    fi
 }
 
 # Configura os backups
@@ -599,12 +925,12 @@ EOF
 # Finaliza a instalação
 finalize_installation() {
     info "Definindo PHP $PHP_VERSION como padrão..."
-    sudo update-alternatives --set php /usr/bin/php${PHP_VERSION}
+    sudo update-alternatives --set php "/usr/bin/php${PHP_VERSION}"
     info "Habilitando e reiniciando serviços..."
     systemctl enable nginx "$DB_SERVICE_NAME" > /dev/null
-    for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl enable php${version}-fpm > /dev/null; done
+    for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl enable "php${version}-fpm" > /dev/null; done
     systemctl restart nginx "$DB_SERVICE_NAME"
-    for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl restart php${version}-fpm; done
+    for version in "${PHP_VERSIONS_TO_INSTALL[@]}"; do systemctl restart "php${version}-fpm"; done
     
     if [ "$INSTALL_REDIS" = true ]; then
         systemctl enable redis-server > /dev/null
@@ -627,12 +953,14 @@ finalize_installation() {
     else
         echo "  - phpMyAdmin.............: http://pma.test (usuário: root, senha: ${DB_ROOT_PASS})"
     fi
-    echo "  - Mailpit (E-mails)......: http://localhost:8025"
+    if [ "$INSTALL_MAILPIT" = true ]; then
+        echo "  - Mailpit (E-mails)......: http://localhost:8025"
+    fi
     if [ "$INSTALL_REDIS" = true ]; then
         echo "  - Redis..................: Ativo e pronto para uso (localhost:6379)"
     fi
     if [ "$INSTALL_NODEJS" = true ]; then
-        echo "  - NodeJS.................: Instalado (\`node -v\` e \`npm -v\`)"
+        echo "  - NodeJS (via asdf)......: Instalado. Use 'asdf current' para ver as versões."
     fi
     echo ""
     info "📌 Comandos Disponíveis:"
@@ -648,7 +976,8 @@ main() {
     if [ "$(id -u)" -ne "0" ]; then error "Este script precisa ser executado como root (sudo)."; fi
 
     local log_user=${SUDO_USER:-$(whoami)}
-    local log_home=$(getent passwd "$log_user" | cut -d: -f6)
+    local log_home
+    log_home=$(getent passwd "$log_user" | cut -d: -f6)
     LOG_DIR="$log_home/logs"
     mkdir -p "$LOG_DIR"
     chown "$log_user":"$log_user" "$LOG_DIR"
@@ -659,18 +988,39 @@ main() {
     show_intro_and_confirm
     get_user_preferences
     setup_variables
-    save_devbox_config
     initial_system_setup
+    init_manifest
+    manifest_add "MANIFEST_VERSION" "1"
+    manifest_add "USER_NAME" "$USER_NAME"
+    manifest_add "PROJECTS_DIR" "$PROJECTS_DIR"
     install_packages
+    for pkg in "${PACKAGES_INSTALLED_BY_SCRIPT[@]}"; do
+        manifest_add "PACKAGE" "$pkg"
+    done
+    # Define a versão padrão do PHP antes de instalar o composer
+    sudo update-alternatives --set php "/usr/bin/php${PHP_VERSION}"
+    install_asdf_and_node
     configure_php_fpm
     configure_database
+    install_composer
     install_helper_scripts
+    manifest_add "SCRIPT" "$SCRIPTS_DIR/laravel-new"
+    manifest_add "SCRIPT" "$SCRIPTS_DIR/laravel-remove"
+    manifest_add "SCRIPT" "$SCRIPTS_DIR/laravel-list"
+    manifest_add "SCRIPT" "$SCRIPTS_DIR/laravel-php-switch"
     configure_shell
     install_additional_tools
     setup_backups
+    manifest_add "SCRIPT" "$SCRIPTS_DIR/db-backup"
+    manifest_add "CRON_MARKER" "db-backup"
+    manifest_add "CONFIG_DIR" "$CONFIG_DIR"
+    manifest_add "ASDF_DIR" "$USER_HOME/.asdf"
+    manifest_add "REPOSITORY_FILE" "/etc/apt/sources.list.d/pgadmin4.list"
+    save_devbox_config
     finalize_installation
 }
 
 # --- Ponto de Entrada do Script ---
 main "$@"
+
 

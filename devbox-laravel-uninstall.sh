@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Laravel Dev Box Uninstaller
-# Versão: 3.3 (Corrige erro de digitação na chamada de função)
+# Versão: 3.7 (Desinstalação segura via manifesto)
 #
 # Este script remove o ambiente e as ferramentas instaladas pelo
 # script devbox-laravel-install.sh.
@@ -20,6 +20,7 @@ USER_NAME=${SUDO_USER:-$(whoami)}
 USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
 SCRIPTS_DIR="$USER_HOME/.local/bin"
 PROJECTS_DIR="$USER_HOME/Projetos" # Padrão que será sobrescrito se o ficheiro de configuração existir
+MANIFEST_FILE="$USER_HOME/.config/devbox/install.manifest"
 
 # --- Listas de Itens a Remover ---
 packages_to_remove=()
@@ -31,6 +32,7 @@ cronjob_exists=false
 shell_config_exists=false
 config_files_to_remove=()
 mailpit_installed=false
+asdf_installed=false
 
 # --- Funções de Log ---
 info() { echo -e "${YELLOW}➜ $1${NC}"; }
@@ -38,31 +40,73 @@ success() { echo -e "${GREEN}✔ $1${NC}"; }
 error() { echo -e "${RED}✖ $1${NC}"; }
 warning() { echo -e "${RED}⚠️  $1${NC}"; }
 
+array_contains() {
+    local needle="$1"
+    shift
+    local item
+    for item in "$@"; do
+        if [ "$item" = "$needle" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Reúne todos os componentes instalados
 gather_items_to_remove() {
+    packages_to_remove=()
+    scripts_to_remove=()
+    nginx_files_to_remove=()
+    hosts_entries_to_remove=()
+    detected_projects=()
+    config_files_to_remove=()
+    cronjob_exists=false
+    shell_config_exists=false
+    mailpit_installed=false
+    asdf_installed=false
+
     # Limpa a lista de projetos antes de redetetar
     detected_projects=()
     
     # Lê o caminho dos projetos do ficheiro de configuração, se existir
     local paths_config_file="$USER_HOME/.config/devbox/paths.conf"
     if [ -f "$paths_config_file" ]; then
+        # shellcheck source=/dev/null
         source "$paths_config_file"
     fi
 
-    local potential_packages=(
-        nginx composer mariadb-server mysql-server postgresql
-        phpmyadmin pgadmin4-web redis-server nodejs build-essential
-    )
-    installed_php_packages=$(dpkg-query -W -f='${Package}\n' 'php*' 2>/dev/null | grep -E 'php[0-9]\.[0-9]')
-    potential_packages+=($installed_php_packages)
-
-    for pkg in "${potential_packages[@]}"; do
-        if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
-            if [[ ! " ${packages_to_remove[@]} " =~ " ${pkg} " ]]; then
-                packages_to_remove+=("$pkg")
-            fi
-        fi
-    done
+    if [ -f "$MANIFEST_FILE" ]; then
+        while IFS='|' read -r entry_type entry_value; do
+            [ -n "${entry_type}" ] || continue
+            [[ "$entry_type" =~ ^# ]] && continue
+            case "$entry_type" in
+                PACKAGE) packages_to_remove+=("$entry_value") ;;
+                SCRIPT) scripts_to_remove+=("$entry_value") ;;
+                NGINX_FILE) nginx_files_to_remove+=("$entry_value") ;;
+                HOST_ENTRY) hosts_entries_to_remove+=("$entry_value") ;;
+                CRON_MARKER)
+                    if crontab -l -u "$USER_NAME" 2>/dev/null | grep -q "$entry_value"; then
+                        cronjob_exists=true
+                    fi
+                    ;;
+                MAILPIT)
+                    if [ "$entry_value" = "true" ]; then
+                        mailpit_installed=true
+                    fi
+                    ;;
+                CONFIG_DIR)
+                    config_files_to_remove+=("$entry_value")
+                    ;;
+                ASDF_DIR)
+                    if [ -d "$entry_value" ]; then
+                        asdf_installed=true
+                    fi
+                    ;;
+            esac
+        done < "$MANIFEST_FILE"
+    else
+        warning "Manifesto de instalação não encontrado. Entrando em modo conservador."
+    fi
 
     # Detecta projetos Laravel existentes baseados nos ficheiros de configuração do Nginx
     if [ -d /etc/nginx/sites-available ]; then
@@ -77,41 +121,44 @@ gather_items_to_remove() {
         done
     fi
 
-    local potential_scripts=(
-        laravel-new laravel-remove laravel-list db-backup laravel-php-switch
+    local fallback_scripts=(
+        "$SCRIPTS_DIR/laravel-new" "$SCRIPTS_DIR/laravel-remove" "$SCRIPTS_DIR/laravel-list"
+        "$SCRIPTS_DIR/db-backup" "$SCRIPTS_DIR/laravel-php-switch"
     )
-    for script in "${potential_scripts[@]}"; do
-        if [ -f "$SCRIPTS_DIR/$script" ]; then
+    for script in "${fallback_scripts[@]}"; do
+        if [ -f "$script" ] && ! array_contains "$script" "${scripts_to_remove[@]}"; then
             scripts_to_remove+=("$script")
         fi
     done
 
     for site in _dashboard phpmyadmin; do
-        if [ -f "/etc/nginx/sites-enabled/$site" ]; then
+        if [ -f "/etc/nginx/sites-enabled/$site" ] && ! array_contains "/etc/nginx/sites-enabled/$site" "${nginx_files_to_remove[@]}"; then
             nginx_files_to_remove+=("/etc/nginx/sites-enabled/$site")
         fi
-        if [ -f "/etc/nginx/sites-available/$site" ]; then
+        if [ -f "/etc/nginx/sites-available/$site" ] && ! array_contains "/etc/nginx/sites-available/$site" "${nginx_files_to_remove[@]}"; then
             nginx_files_to_remove+=("/etc/nginx/sites-available/$site")
         fi
     done
 
-    if grep -q "pma.test" /etc/hosts; then hosts_entries_to_remove+=("pma.test"); fi
-    if grep -q "projetos.test" /etc/hosts; then hosts_entries_to_remove+=("projetos.test"); fi
-
-    if crontab -l -u "$USER_NAME" 2>/dev/null | grep -q 'db-backup'; then cronjob_exists=true; fi
+    if grep -q "pma.test" /etc/hosts && ! array_contains "pma.test" "${hosts_entries_to_remove[@]}"; then hosts_entries_to_remove+=("pma.test"); fi
+    if grep -q "projetos.test" /etc/hosts && ! array_contains "projetos.test" "${hosts_entries_to_remove[@]}"; then hosts_entries_to_remove+=("projetos.test"); fi
+    if [ "$cronjob_exists" = false ] && crontab -l -u "$USER_NAME" 2>/dev/null | grep -q 'db-backup'; then cronjob_exists=true; fi
 
     for rcfile in "$USER_HOME/.bashrc" "$USER_HOME/.zshrc"; do
-        if [ -f "$rcfile" ] && grep -q '# Laravel Dev Box PATH' "$rcfile"; then
+        if [ -f "$rcfile" ] && (grep -q '# Laravel Dev Box PATH' "$rcfile" || grep -q 'asdf.sh' "$rcfile"); then
             shell_config_exists=true
             break
         fi
     done
 
-    if [ -d "$USER_HOME/.config/devbox" ]; then
+    if [ -d "$USER_HOME/.config/devbox" ] && ! array_contains "$USER_HOME/.config/devbox" "${config_files_to_remove[@]}"; then
         config_files_to_remove+=("$USER_HOME/.config/devbox")
     fi
     if [ -f "/usr/local/bin/mailpit" ] || [ -f "/etc/systemd/system/mailpit.service" ]; then
         mailpit_installed=true
+    fi
+    if [ -d "$USER_HOME/.asdf" ]; then
+        asdf_installed=true
     fi
 }
 
@@ -130,7 +177,7 @@ handle_detected_projects() {
         
         echo ""
         echo "O que deseja fazer?"
-        read -p "Digite o número para remover, [t]odos, [c]ontinuar sem remover, ou [s]air: " choice
+        read -r -p "Digite o número para remover, [t]odos, [c]ontinuar sem remover, ou [s]air: " choice
 
         case "$choice" in
             [sS])
@@ -192,9 +239,10 @@ show_summary_and_confirm() {
         for pkg in "${packages_to_remove[@]}"; do echo "    - $pkg"; done
         items_found=true
     fi
+    if [ "$asdf_installed" = true ]; then echo "  - asdf (Version Manager) e todas as ferramentas instaladas por ele"; items_found=true; fi
     if [ ${#scripts_to_remove[@]} -gt 0 ]; then
         echo "  - Scripts de Ajuda:"
-        for script in "${scripts_to_remove[@]}"; do echo "    - $(basename "$script")"; done
+        for script in "${scripts_to_remove[@]}"; do echo "    - $script"; done
         items_found=true
     fi
     if [ "$mailpit_installed" = true ]; then echo "  - Aplicação Mailpit e serviço"; items_found=true; fi
@@ -209,7 +257,7 @@ show_summary_and_confirm() {
         items_found=true
     fi
     if [ "$cronjob_exists" = true ]; then echo "  - Agendamento de Backup (cronjob)"; items_found=true; fi
-    if [ "$shell_config_exists" = true ]; then echo "  - Configuração do PATH no seu shell (.bashrc/.zshrc)"; items_found=true; fi
+    if [ "$shell_config_exists" = true ]; then echo "  - Configuração do PATH e asdf no seu shell (.bashrc/.zshrc)"; items_found=true; fi
     if [ ${#config_files_to_remove[@]} -gt 0 ]; then
         echo "  - Ficheiros de Configuração:"
         for item in "${config_files_to_remove[@]}"; do echo "    - $item"; done
@@ -276,10 +324,22 @@ clean_shell_config() {
         info "Limpando configurações do shell..."
         for rcfile in "$USER_HOME/.bashrc" "$USER_HOME/.zshrc"; do
             if [ -f "$rcfile" ]; then
+                # Remove a linha do PATH do Dev Box
                 sed -i '/# Laravel Dev Box PATH/,+1d' "$rcfile"
+                # Remove o bloco de inicialização do asdf
+                sed -i '/# ASDF Version Manager/,+1d' "$rcfile"
             fi
         done
         success "Configurações do shell limpas."
+    fi
+}
+
+# Remove o asdf
+remove_asdf() {
+    if [ "$asdf_installed" = true ]; then
+        info "Removendo asdf..."
+        rm -rf "$USER_HOME/.asdf"
+        success "Diretório asdf ($USER_HOME/.asdf) removido."
     fi
 }
 
@@ -325,11 +385,12 @@ remove_packages() {
 # Remove repositórios de software
 remove_repositories() {
     info "Removendo repositórios PPA..."
-    if [ -f /etc/apt/sources.list.d/ondrej-ubuntu-php-*.list ] || [ -f /etc/apt/sources.list.d/ondrej-ubuntu-php-*.sources ]; then
+    if compgen -G "/etc/apt/sources.list.d/ondrej-ubuntu-php-*.list" > /dev/null || compgen -G "/etc/apt/sources.list.d/ondrej-ubuntu-php-*.sources" > /dev/null; then
         add-apt-repository --remove -y ppa:ondrej/php > /dev/null 2>&1 || true
     fi
-    rm -f /etc/apt/sources.list.d/pgadmin4.list
-    rm -f /etc/apt/sources.list.d/nodesource.list
+    if [ -f /etc/apt/sources.list.d/pgadmin4.list ]; then
+        rm -f /etc/apt/sources.list.d/pgadmin4.list
+    fi
     apt-get -qq update
     success "Repositórios removidos."
 }
@@ -364,6 +425,7 @@ main() {
     remove_cronjob
     remove_helper_scripts
     clean_shell_config
+    remove_asdf
     remove_config_files
     remove_mailpit
     remove_repositories
@@ -377,4 +439,5 @@ main() {
 
 # --- Ponto de Entrada ---
 main
+
 

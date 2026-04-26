@@ -2,6 +2,16 @@
 
 Este projeto contém um conjunto de scripts para automatizar a criação, gerenciamento e destruição de um ambiente de desenvolvimento completo para projetos Laravel em sistemas operacionais baseados em Ubuntu.
 
+## Contribuição
+
+Para padrão de qualidade e checklist de PR, consulte `CONTRIBUTING.md`.
+
+## Segurança e previsibilidade da desinstalação
+
+As versões mais recentes do instalador criam um manifesto em `~/.config/devbox/install.manifest` com os artefatos instalados pelo Dev Box (pacotes, scripts, arquivos de Nginx e entradas de hosts).
+
+O desinstalador passa a priorizar esse manifesto para remover apenas o que foi registrado durante a instalação, reduzindo risco de apagar componentes que já existiam no sistema.
+
 ## Funcionalidades
 
 O script de instalação (`devbox-laravel-install.sh`) configura um ambiente robusto com:
@@ -19,7 +29,7 @@ O script de instalação (`devbox-laravel-install.sh`) configura um ambiente rob
 
 ## Requisitos
 
-- **Sistema Operacional:** Ubuntu (testado em 24.04 LTS, 22.04 LTS e 20.04 LTS) ou um derivado direto (Linux Mint, Pop!_OS, etc.).
+- **Sistema Operacional:** Ubuntu (testado em 26.04 LTS, 24.04 LTS, 22.04 LTS) ou um derivado direto (Linux Mint, Pop!_OS, etc.).
 - **Arquitetura:** `amd64`.
 - **Permissões:** Acesso `sudo` para instalar pacotes e configurar serviços.
 
@@ -63,6 +73,7 @@ sudo ./devbox-laravel-install.sh -y --php=8.3 --db=mariadb --password=root
 | `--projects-dir=<path>`  | Define o caminho completo para a pasta de projetos.                    |
 | `--redis`                | Instala o Redis Server.                                                |
 | `--node`                 | Instala o NodeJS (LTS).                                                |
+| `--mailpit`              | Instala o Mailpit para captura de e-mails locais.                      |
 | `--help`                 | Mostra a mensagem de ajuda.                                            |
 
 ### 2. Desinstalação do Ambiente (`devbox-laravel-uninstall.sh`)
