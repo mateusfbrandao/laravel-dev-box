@@ -952,6 +952,10 @@ $versionsConfigFile = $configDir . '/versions.conf';
 if (file_exists($versionsConfigFile)) {
     $versions = parse_ini_file($versionsConfigFile);
 }
+$dbName = strtolower($versions['DB_NAME'] ?? '');
+$phpMyAdminInstalled = file_exists('/usr/share/phpmyadmin/index.php');
+$pgAdminInstalled = strpos($dbName, 'postgres') !== false;
+$mailpitInstalled = file_exists('/usr/local/bin/mailpit');
 $projects = [];
 $projectsListFile = $configDir . '/projects.list';
 if (file_exists($projectsListFile)) {
@@ -1009,8 +1013,25 @@ if (file_exists($projectsListFile)) {
             </li>
         <?php endforeach; endif; ?>
     </ul>
+    <h2>Ferramentas</h2>
+    <ul>
+        <?php if ($phpMyAdminInstalled): ?>
+            <li><a href="http://pma.test" target="_blank">Abrir phpMyAdmin</a></li>
+        <?php endif; ?>
+        <?php if ($pgAdminInstalled): ?>
+            <li><a href="http://<?php echo htmlspecialchars($_SERVER['SERVER_ADDR'] ?? '127.0.0.1'); ?>/pgadmin4" target="_blank">Abrir pgAdmin4</a></li>
+        <?php endif; ?>
+        <li><a href="https://projetos.test/phpinfo.php" target="_blank">Abrir phpinfo()</a></li>
+        <?php if ($mailpitInstalled): ?>
+            <li><a href="http://localhost:8025" target="_blank">Abrir Mailpit</a></li>
+        <?php endif; ?>
+    </ul>
 </body>
 </html>
+EOF
+    sudo -u "$USER_NAME" tee "$PROJECTS_DIR/_dashboard/public/phpinfo.php" > /dev/null << 'EOF'
+<?php
+phpinfo();
 EOF
     
     DASHBOARD_NGINX_CONF="$(get_nginx_vhost_path "_dashboard")"
