@@ -86,9 +86,6 @@ collect_core_packages() {
     local core_candidates=(
         nginx phpmyadmin pgadmin4-web mariadb-server mysql-server postgresql postgresql-contrib
     )
-    local installed_php_packages
-    installed_php_packages="$(dpkg-query -W -f='${Package}\n' 'php*' 2>/dev/null | grep -E '^php[0-9]+\.[0-9]+')"
-
     local pkg
     for pkg in "${core_candidates[@]}"; do
         if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
@@ -96,14 +93,13 @@ collect_core_packages() {
         fi
     done
 
-    if [ -n "$installed_php_packages" ]; then
-        while IFS= read -r pkg; do
-            [ -n "$pkg" ] || continue
-            if ! array_contains "$pkg" "${core_packages_to_remove[@]}"; then
-                core_packages_to_remove+=("$pkg")
-            fi
-        done <<< "$installed_php_packages"
-    fi
+    # Para evitar remoções agressivas, só inclui pacotes PHP já detectados
+    # no fluxo (tipicamente vindos do manifesto do Dev Box).
+    for pkg in "${packages_to_remove[@]}"; do
+        if [[ "$pkg" =~ ^php[0-9]+\.[0-9]+ ]] && ! array_contains "$pkg" "${core_packages_to_remove[@]}"; then
+            core_packages_to_remove+=("$pkg")
+        fi
+    done
 }
 
 resolve_stack_purge_choice() {
