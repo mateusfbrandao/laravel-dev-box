@@ -162,7 +162,7 @@ get_user_preferences() {
 
     if [ "$NON_INTERACTIVE" = true ]; then
         if [ ${#PHP_VERSIONS_TO_INSTALL[@]} -eq 0 ]; then
-            PHP_VERSIONS_TO_INSTALL=("8.4")
+            PHP_VERSIONS_TO_INSTALL=("8.5")
         fi
         PHP_VERSION=${PHP_VERSIONS_TO_INSTALL[0]}
         DB_CHOICE=${DB_CHOICE:-1}
@@ -172,8 +172,8 @@ get_user_preferences() {
         return
     fi
 
-    read -r -p "Qual(is) versão(ões) do PHP você deseja instalar? (ex: '8.3' ou '8.3,8.2') [Padrão: 8.4]: " PHP_INPUT
-    PHP_INPUT=${PHP_INPUT:-8.4}
+    read -r -p "Qual(is) versão(ões) do PHP você deseja instalar? (ex: '8.4' ou '8.4,8.5') [Padrão: 8.5]: " PHP_INPUT
+    PHP_INPUT=${PHP_INPUT:-8.5}
     IFS=',' read -r -a PHP_VERSIONS_TO_INSTALL <<< "$PHP_INPUT"
     PHP_VERSION=${PHP_VERSIONS_TO_INSTALL[0]}
 
@@ -371,32 +371,38 @@ install_packages() {
 # Instala asdf e a versão LTS do Node.js
 install_asdf_and_node() {
     if [ "$INSTALL_NODEJS" = true ]; then
-        info "Instalando a última versão do asdf e NodeJS (LTS)..."
+        info "Instalando asdf (v0.19.0) e NodeJS (LTS)..."
         # Executa a instalação como o usuário final
         sudo -u "$USER_NAME" bash -c '
             set -e # Encerra o sub-script se qualquer comando falhar
 
-            ASDF_DIR="${HOME}/.asdf"
+            ASDF_VERSION="v0.19.0"
+            ASDF_DATA_DIR="${HOME}/.asdf"
+            ASDF_SRC_DIR="${HOME}/.local/src/asdf"
+            ASDF_BIN_DIR="${HOME}/.local/bin"
+            ASDF_BIN_PATH="${ASDF_BIN_DIR}/asdf"
 
-            if [ -d "$ASDF_DIR" ]; then
-                echo "✔ asdf já está instalado. Pulando a instalação."
-            else
-                echo "Buscando a última tag de versão do asdf..."
-                # Busca a última tag (ex: v0.14.0) da API do GitHub
-                LATEST_TAG=$(curl -s "https://api.github.com/repos/asdf-vm/asdf/releases/latest" | jq -r .tag_name)
+            mkdir -p "$ASDF_DATA_DIR" "$ASDF_SRC_DIR" "$ASDF_BIN_DIR"
 
-                if [ -z "$LATEST_TAG" ] || [ "$LATEST_TAG" == "null" ]; then
-                    echo "❌ Erro: Não foi possível encontrar a última tag de versão do asdf."
-                    exit 1
-                fi
-                
-                echo "Clonando asdf versão ${LATEST_TAG}..."
-                git clone https://github.com/asdf-vm/asdf.git "$ASDF_DIR" --branch "$LATEST_TAG"
-                echo "✔ asdf clonado com sucesso."
+            echo "Clonando asdf versão ${ASDF_VERSION}..."
+            rm -rf "$ASDF_SRC_DIR"
+            git clone https://github.com/asdf-vm/asdf.git "$ASDF_SRC_DIR" --branch "$ASDF_VERSION"
+
+            echo "Compilando asdf..."
+            make -C "$ASDF_SRC_DIR"
+
+            echo "Instalando binário do asdf em ${ASDF_BIN_PATH}..."
+            cp "$ASDF_SRC_DIR/bin/asdf" "$ASDF_BIN_PATH"
+            chmod +x "$ASDF_BIN_PATH"
+
+            export ASDF_DATA_DIR
+            export PATH="${ASDF_BIN_DIR}:${ASDF_DATA_DIR}/shims:$PATH"
+
+            # Verifica se asdf está acessível no PATH atual do subscript
+            if ! type -a asdf >/dev/null 2>&1; then
+                echo "❌ Erro: asdf não está disponível no PATH após instalação."
+                exit 1
             fi
-
-            # Carrega asdf para o ambiente atual do script
-            export PATH="$ASDF_DIR:${ASDF_DIR:-$HOME/.asdf}/shims:$PATH"
 
             # Adiciona o plugin do Node.js se não existir
             if ! asdf plugin-list | grep -q "nodejs"; then
@@ -691,7 +697,8 @@ configure_shell() {
         grep -q '# ASDF Version Manager' "$RC_FILE" || sudo -u "$USER_NAME" tee -a "$RC_FILE" > /dev/null << 'EOF'
 
 # ASDF Version Manager
-export PATH="$ASDF_DIR:${ASDF_DIR:-$HOME/.asdf}/shims:$PATH"
+export ASDF_DATA_DIR="${HOME}/.asdf"
+export PATH="${HOME}/.local/bin:${ASDF_DATA_DIR}/shims:$PATH"
 
 EOF
     fi
