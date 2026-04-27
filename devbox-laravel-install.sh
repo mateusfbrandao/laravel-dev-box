@@ -358,7 +358,7 @@ initial_system_setup() {
 # Instala todos os pacotes
 install_packages() {
     info "Verificando dependências necessárias..."
-    PACKAGES=(nginx git wget curl unzip libnss3-tools vim mkcert)
+    PACKAGES=(nginx git wget curl unzip libnss3-tools vim mkcert cron)
     read -r -a DB_SERVER_PACKAGES <<< "$DB_SERVER"
     read -r -a DB_CLIENT_PACKAGES <<< "$DB_CLIENT"
     PACKAGES+=("${DB_SERVER_PACKAGES[@]}" "${DB_CLIENT_PACKAGES[@]}")
@@ -579,6 +579,20 @@ enable_nginx_site_if_needed() {
 # Configura o banco de dados
 configure_database() {
     info "Configurando o $DB_NAME..."
+    run_mysql_root_batch() {
+        if sudo mysql --user=root -e "SELECT 1;" >/dev/null 2>&1; then
+            sudo mysql --user=root
+            return
+        fi
+
+        if sudo mysql --user=root --password="$DB_ROOT_PASS" -e "SELECT 1;" >/dev/null 2>&1; then
+            sudo mysql --user=root --password="$DB_ROOT_PASS"
+            return
+        fi
+
+        error "Não foi possível autenticar no MySQL como root (com ou sem senha). Verifique DB_ROOT_PASS."
+    }
+
     if [ "$DB_CHOICE" = "3" ]; then
         sudo -u postgres psql -c "ALTER USER postgres WITH PASSWORD '$DB_ROOT_PASS';"
         if ! sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='$USER_NAME'" | grep -q 1; then
@@ -586,7 +600,7 @@ configure_database() {
         fi
     elif [ "$DB_CHOICE" = "2" ]; then
         # MySQL 8+: força autenticação por senha para login no phpMyAdmin.
-        sudo mysql --user=root <<_EOF_
+        run_mysql_root_batch <<_EOF_
 ALTER USER 'root'@'localhost' IDENTIFIED WITH caching_sha2_password BY '${DB_ROOT_PASS}';
 DELETE FROM mysql.user WHERE User='';
 DROP DATABASE IF EXISTS test;
@@ -596,7 +610,7 @@ FLUSH PRIVILEGES;
 _EOF_
     else
         # MariaDB: mantém sintaxe compatível sem plugin específico.
-        sudo mysql --user=root <<_EOF_
+        run_mysql_root_batch <<_EOF_
 ALTER USER 'root'@'localhost' IDENTIFIED BY '${DB_ROOT_PASS}';
 DELETE FROM mysql.user WHERE User='';
 DROP DATABASE IF EXISTS test;
@@ -1168,7 +1182,9 @@ EOF
     DASHBOARD_CERT_FILE="$DASHBOARD_CERT_DIR/${DASHBOARD_DOMAIN}.pem"
     DASHBOARD_KEY_FILE="$DASHBOARD_CERT_DIR/${DASHBOARD_DOMAIN}-key.pem"
     mkdir -p /etc/nginx/conf.d /etc/nginx/sites-available /etc/nginx/sites-enabled
-    sudo -u "$USER_NAME" mkcert -install 2>/dev/null
+    # Instala a CA no sistema (root) e no trust store NSS do usuário (Chrome/Chromium).
+    mkcert -install >/dev/null 2>&1 || true
+    sudo -u "$USER_NAME" env TRUST_STORES=nss mkcert -install >/dev/null 2>&1 || true
     sudo -u "$USER_NAME" mkdir -p "$DASHBOARD_CERT_DIR"
     if ! sudo -u "$USER_NAME" mkcert -cert-file "$DASHBOARD_CERT_FILE" -key-file "$DASHBOARD_KEY_FILE" "$DASHBOARD_DOMAIN" > /dev/null 2>&1; then
         error "Falha ao gerar certificado HTTPS para $DASHBOARD_DOMAIN com mkcert."
@@ -1249,7 +1265,10 @@ find "\$BACKUP_DIR" -name "*.sql.gz" -mtime +7 -delete
 EOF
     fi
     sudo -u "$USER_NAME" chmod +x "$SCRIPTS_DIR/db-backup"
-    (crontab -l -u "$USER_NAME" 2>/dev/null; echo "0 2 * * * $SCRIPTS_DIR/db-backup >> $LOG_DIR/db-backup.log 2>&1") | crontab -u "$USER_NAME" -
+    if ! command -v crontab >/dev/null 2>&1; then
+        error "crontab não encontrado. Instale o pacote 'cron' e execute novamente."
+    fi
+    (crontab -l -u "$USER_NAME" 2>/dev/null | rg -vF "$SCRIPTS_DIR/db-backup" || true; echo "0 2 * * * $SCRIPTS_DIR/db-backup >> $LOG_DIR/db-backup.log 2>&1") | crontab -u "$USER_NAME" -
     success "Script de backup configurado."
 }
 
