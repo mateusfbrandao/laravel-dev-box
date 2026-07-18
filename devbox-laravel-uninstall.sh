@@ -506,6 +506,32 @@ remove_data_dirs() {
             read -p "Deseja remover o diretório '$dir' e todo o seu conteúdo? (s/N): " -n 1 -r
             echo
             if [[ $REPLY =~ ^[Ss]$ ]]; then
+                if [ "$dir" = "$PROJECTS_DIR" ]; then
+                    local unexpected_entries=()
+                    local entry_name=""
+                    local entry_path=""
+                    shopt -s nullglob dotglob
+                    for entry_path in "$PROJECTS_DIR"/*; do
+                        entry_name="$(basename "$entry_path")"
+                        case "$entry_name" in
+                            _dashboard|Backups)
+                                ;;
+                            *)
+                                unexpected_entries+=("$entry_name")
+                                ;;
+                        esac
+                    done
+                    shopt -u nullglob dotglob
+
+                    if [ ${#unexpected_entries[@]} -gt 0 ]; then
+                        warning "Diretório '$PROJECTS_DIR' contém itens fora do escopo do Dev Box e não será removido:"
+                        for entry_name in "${unexpected_entries[@]}"; do
+                            echo "  - $entry_name"
+                        done
+                        info "Diretório '$PROJECTS_DIR' mantido para proteger os seus ficheiros."
+                        continue
+                    fi
+                fi
                 rm -rf "$dir"
                 success "Diretório '$dir' removido."
             else

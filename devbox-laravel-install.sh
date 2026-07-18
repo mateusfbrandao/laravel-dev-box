@@ -646,7 +646,8 @@ source "$DB_CONFIG_FILE"
 source "$PATHS_CONFIG_FILE"
 
 PROJECT_DIR="$PROJECTS_DIR/$PROJECT_NAME"
-DOMAIN="$PROJECT_NAME.test"
+DOMAIN_SLUG=$(echo "$PROJECT_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g')
+DOMAIN="${DOMAIN_SLUG}.test"
 
 if [ -d "$PROJECT_DIR" ]; then echo "❌ O projeto '$PROJECT_NAME' já existe."; exit 1; fi
 
@@ -662,7 +663,9 @@ if [ "$DB_CONNECTION" == "pgsql" ]; then
     createdb -U "$DB_USERNAME" "$DB_NAME"
     unset PGPASSWORD
 else
-    mysql --user="$DB_USERNAME" --password="$DB_PASSWORD" -e "CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+    export MYSQL_PWD=$DB_PASSWORD
+    mysql --user="$DB_USERNAME" -e "CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+    unset MYSQL_PWD
 fi
 
 echo "📝 Atualizando ficheiro .env..."
@@ -793,7 +796,8 @@ if [ ! -f "$PROJECT_DIR/artisan" ] || [ ! -d "$PROJECT_DIR/public" ]; then
 fi
 
 PROJECT_NAME=$(basename "$PROJECT_DIR")
-DOMAIN="${DOMAIN_INPUT:-$PROJECT_NAME.test}"
+DEFAULT_DOMAIN_SLUG=$(echo "$PROJECT_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g')
+DOMAIN="${DOMAIN_INPUT:-$DEFAULT_DOMAIN_SLUG.test}"
 
 echo "⚙️  Importando projeto '$PROJECT_NAME'..."
 echo "   - Diretório: $PROJECT_DIR"
@@ -878,7 +882,8 @@ PROJECTS_LIST_FILE="$USER_HOME/.config/devbox/projects.list"
 if [ -f "$PATHS_CONFIG_FILE" ]; then source "$PATHS_CONFIG_FILE"; else PROJECTS_DIR="$USER_HOME/Projetos"; fi
 
 PROJECT_DIR="$PROJECTS_DIR/$PROJECT_NAME"
-DOMAIN="$PROJECT_NAME.test"
+DOMAIN_SLUG=$(echo "$PROJECT_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g')
+DOMAIN="${DOMAIN_SLUG}.test"
 echo "🔥 Removendo o projeto: $PROJECT_NAME..."
 sudo rm -f "/etc/nginx/conf.d/${PROJECT_NAME}.conf"
 sudo rm -f "/etc/nginx/conf.d/${PROJECT_NAME}"
@@ -913,7 +918,8 @@ echo "📁 Projetos Laravel em '$PROJECTS_DIR':"
 while read -r project_name; do
     PROJECT_DIR="$PROJECTS_DIR/$project_name"
     if [ -d "$PROJECT_DIR" ] && [ -f "${PROJECT_DIR}/artisan" ]; then
-        echo "✅ $project_name → https://$project_name.test"
+        DOMAIN_SLUG=$(echo "$project_name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g')
+        echo "✅ $project_name → https://${DOMAIN_SLUG}.test"
     fi
 done < "$PROJECTS_LIST_FILE"
 EOF
@@ -1016,14 +1022,14 @@ install_additional_tools() {
         mkdir -p /usr/share/phpmyadmin/tmp
         chown -R "$USER_NAME":"$USER_NAME" /usr/share/phpmyadmin/tmp
         PMA_PASS=$(openssl rand -hex 16)
-        mysql -u root -p"${DB_ROOT_PASS}" <<_EOF_
+        MYSQL_PWD="${DB_ROOT_PASS}" mysql -u root <<_EOF_
 CREATE USER IF NOT EXISTS 'pma'@'localhost';
 ALTER USER 'pma'@'localhost' IDENTIFIED BY '${PMA_PASS}';
 CREATE DATABASE IF NOT EXISTS phpmyadmin;
 GRANT ALL PRIVILEGES ON phpmyadmin.* TO 'pma'@'localhost';
 FLUSH PRIVILEGES;
 _EOF_
-        mysql -u root -p"${DB_ROOT_PASS}" phpmyadmin < /usr/share/phpmyadmin/sql/create_tables.sql
+        MYSQL_PWD="${DB_ROOT_PASS}" mysql -u root phpmyadmin < /usr/share/phpmyadmin/sql/create_tables.sql
         tee -a "/usr/share/phpmyadmin/config.inc.php" > /dev/null << EOFF
 \$cfg['TempDir'] = '/usr/share/phpmyadmin/tmp';
 \$cfg['Servers'][\$i]['controluser'] = 'pma';
@@ -1111,7 +1117,8 @@ if (file_exists($projectsListFile)) {
                     $laravelVersion = $composerJson['require']['laravel/framework'];
                 }
             }
-            $projects[] = ['name' => $name, 'url' => "https://{$name}.test", 'laravelVersion' => $laravelVersion];
+            $domainSlug = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $name));
+            $projects[] = ['name' => $name, 'url' => "https://{$domainSlug}.test", 'laravelVersion' => $laravelVersion];
         }
     }
 }
@@ -1258,10 +1265,10 @@ EOF
     else
         sudo -u "$USER_NAME" tee "$SCRIPTS_DIR/db-backup" > /dev/null << EOF
 #!/bin/bash
-BACKUP_DIR="$BACKUP_DIR"; DATE=\$(date +"%Y-%m-%d_%H-%M"); mkdir -p "\$BACKUP_DIR"
-databases=\$(mysql -u root -p'${DB_ROOT_PASS}' -e "SHOW DATABASES;" | grep -Ev "(Database|information_schema|performance_schema|mysql|sys)")
-for db in \$databases; do mysqldump -u root -p'${DB_ROOT_PASS}' "\$db" | gzip > "\$BACKUP_DIR/\${db}_\$DATE.sql.gz"; done
-find "\$BACKUP_DIR" -name "*.sql.gz" -mtime +7 -delete
+export MYSQL_PWD='${DB_ROOT_PASS}'; BACKUP_DIR="$BACKUP_DIR"; DATE=\$(date +"%Y-%m-%d_%H-%M"); mkdir -p "\$BACKUP_DIR"
+databases=\$(mysql -u root -e "SHOW DATABASES;" | grep -Ev "(Database|information_schema|performance_schema|mysql|sys)")
+for db in \$databases; do mysqldump -u root "\$db" | gzip > "\$BACKUP_DIR/\${db}_\$DATE.sql.gz"; done
+unset MYSQL_PWD; find "\$BACKUP_DIR" -name "*.sql.gz" -mtime +7 -delete
 EOF
     fi
     sudo -u "$USER_NAME" chmod +x "$SCRIPTS_DIR/db-backup"
