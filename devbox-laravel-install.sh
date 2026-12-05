@@ -654,7 +654,7 @@ if [ -d "$PROJECT_DIR" ]; then echo "❌ O projeto '$PROJECT_NAME' já existe.";
 echo "🚀 Criando projeto Laravel '$PROJECT_NAME'..."
 mkdir -p "$PROJECTS_DIR"
 cd "$PROJECTS_DIR"
-composer create-project laravel/laravel "$PROJECT_NAME" --quiet
+laravel new "$PROJECT_NAME" --vue --pest --database="$DB_CONNECTION" --npm --boost --git --branch=main --no-authentication
 
 echo "⚙️  Configurando a base de dados..."
 DB_NAME=$(echo "$PROJECT_NAME" | sed 's/[^a-zA-Z0-9_]//g')
