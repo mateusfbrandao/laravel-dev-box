@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+
+NEW_VERSION="${1:-}"
+if [ -z "$NEW_VERSION" ]; then
+    echo "❌ Uso: laravel-php-switch <versão>"
+    echo "Versões disponíveis:"
+    compgen -c | grep -oE '^php[0-9]+\.[0-9]+$' | sed 's/php//' | sort -u
+    exit 1
+fi
+
+if [ ! -x "/usr/bin/php${NEW_VERSION}" ]; then
+    echo "❌ PHP ${NEW_VERSION} não encontrado em /usr/bin/php${NEW_VERSION}"
+    exit 1
+fi
+
+echo "🔄 Alternando para PHP $NEW_VERSION..."
+sudo update-alternatives --set php "/usr/bin/php${NEW_VERSION}"
+
+echo "🔧 Atualizando configurações do Nginx..."
+for conf_file in /etc/nginx/conf.d/*.conf /etc/nginx/sites-available/*; do
+    [ -f "$conf_file" ] || continue
+    sudo sed -Ei "s/php[0-9]+\.[0-9]+-fpm\.sock/php${NEW_VERSION}-fpm.sock/g" "$conf_file"
+done
+
+echo "🔄 Reiniciando serviços..."
+for service_file in /lib/systemd/system/php*-fpm.service; do
+    [ -f "$service_file" ] || continue
+    service_name="$(basename "$service_file" .service)"
+    sudo systemctl stop "$service_name" || true
+done
+sudo systemctl start "php${NEW_VERSION}-fpm.service"
+sudo systemctl reload nginx
+
+php -v
+echo "✅ Ambiente alterado para usar PHP $NEW_VERSION."

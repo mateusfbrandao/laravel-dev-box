@@ -1,0 +1,43 @@
+#!/bin/bash
+set -euo pipefail
+
+PROJECT_NAME="${1:-}"
+if [ -z "$PROJECT_NAME" ]; then
+    echo "❌ Uso: laravel-remove <nome>"
+    exit 1
+fi
+
+USER_NAME=$(whoami)
+USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+PATHS_CONFIG_FILE="$USER_HOME/.config/devbox/paths.conf"
+PROJECTS_LIST_FILE="$USER_HOME/.config/devbox/projects.list"
+
+if [ -f "$PATHS_CONFIG_FILE" ]; then
+    # shellcheck source=/dev/null
+    source "$PATHS_CONFIG_FILE"
+else
+    PROJECTS_DIR="$USER_HOME/Projetos"
+fi
+
+PROJECT_DIR="$PROJECTS_DIR/$PROJECT_NAME"
+DOMAIN_SLUG=$(echo "$PROJECT_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g')
+DOMAIN="${DOMAIN_SLUG}.test"
+echo "🔥 Removendo o projeto: $PROJECT_NAME..."
+sudo rm -f "/etc/nginx/conf.d/${PROJECT_NAME}.conf"
+sudo rm -f "/etc/nginx/conf.d/${PROJECT_NAME}"
+sudo rm -f "/etc/nginx/sites-enabled/$PROJECT_NAME"
+sudo rm -f "/etc/nginx/sites-available/$PROJECT_NAME"
+sudo sed -i "\|^[[:space:]]*127\\.0\\.0\\.1[[:space:]]\\+${DOMAIN}[[:space:]]\\+# devbox-managed[[:space:]]*$|d" /etc/hosts
+sudo nginx -t && sudo systemctl reload nginx
+echo "✅ Configurações de Nginx e hosts removidas."
+
+if [ -f "$PROJECTS_LIST_FILE" ]; then
+    sed -i "/^$PROJECT_NAME$/d" "$PROJECTS_LIST_FILE"
+fi
+
+read -p "Deseja APAGAR os arquivos em '$PROJECT_DIR'? (s/N): " -n 1 -r
+echo
+if [[ $REPLY =~ ^[Ss]$ ]]; then
+    sudo rm -rf "$PROJECT_DIR"
+    echo "🗑️  Arquivos apagados."
+fi

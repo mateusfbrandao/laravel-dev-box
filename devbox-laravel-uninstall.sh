@@ -11,11 +11,11 @@
 # --- Configurações Iniciais ---
 set -euo pipefail
 
-# --- Variáveis Globais e Cores ---
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-RED='\033[0;31m'
-NC='\033[0m'
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
+
+# --- Variáveis Globais ---
 USER_NAME=${SUDO_USER:-$(whoami)}
 USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
 SCRIPTS_DIR="$USER_HOME/.local/bin"
@@ -38,10 +38,7 @@ PURGE_STACK_EXPLICIT=false
 core_packages_to_remove=()
 
 # --- Funções de Log ---
-info() { echo -e "${YELLOW}➜ $1${NC}"; }
-success() { echo -e "${GREEN}✔ $1${NC}"; }
 error() { echo -e "${RED}✖ $1${NC}"; }
-warning() { echo -e "${RED}⚠️  $1${NC}"; }
 
 array_contains() {
     local needle="$1"
@@ -76,6 +73,10 @@ parse_arguments() {
             --no-purge-stack)
                 PURGE_STACK_PACKAGES=false
                 PURGE_STACK_EXPLICIT=true
+                ;;
+            *)
+                error "Opção desconhecida: $arg. Use --help para ver as opções."
+                exit 1
                 ;;
         esac
     done
@@ -143,7 +144,7 @@ gather_items_to_remove() {
 
     # Limpa a lista de projetos antes de redetetar
     detected_projects=()
-    
+
     # Lê o caminho dos projetos do ficheiro de configuração, se existir
     local paths_config_file="$USER_HOME/.config/devbox/paths.conf"
     if [ -f "$paths_config_file" ]; then
@@ -179,7 +180,7 @@ gather_items_to_remove() {
                     fi
                     ;;
             esac
-        done < "$MANIFEST_FILE"
+        done <"$MANIFEST_FILE"
     else
         warning "Manifesto de instalação não encontrado. Entrando em modo conservador."
     fi
@@ -261,11 +262,11 @@ handle_detected_projects() {
         echo "  É altamente recomendável removê-los para uma desinstalação limpa."
         echo ""
         info "Projetos detetados:"
-        
+
         for i in "${!detected_projects[@]}"; do
-            echo "  [$((i+1))] ${detected_projects[$i]}"
+            echo "  [$((i + 1))] ${detected_projects[$i]}"
         done
-        
+
         echo ""
         echo "O que deseja fazer?"
         read -r -p "Digite o número para remover, [t]odos, [c]ontinuar sem remover, ou [s]air: " choice
@@ -293,13 +294,13 @@ handle_detected_projects() {
                 ;;
             *)
                 if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le ${#detected_projects[@]} ]; then
-                    project_to_remove="${detected_projects[$((choice-1))]}"
+                    project_to_remove="${detected_projects[$((choice - 1))]}"
                     info "Removendo projeto '$project_to_remove'..."
                     if [ -f "$SCRIPTS_DIR/laravel-remove" ]; then
                         sudo -u "$USER_NAME" "$SCRIPTS_DIR/laravel-remove" "$project_to_remove"
                     else
-                         warning "Script 'laravel-remove' não encontrado. Não é possível remover '$project_to_remove'."
-                         sleep 2
+                        warning "Script 'laravel-remove' não encontrado. Não é possível remover '$project_to_remove'."
+                        sleep 2
                     fi
                     gather_items_to_remove # Atualiza a lista de projetos
                 else
@@ -311,7 +312,6 @@ handle_detected_projects() {
         esac
     done
 }
-
 
 # Mostra um resumo e pede confirmação
 show_summary_and_confirm() {
@@ -332,13 +332,19 @@ show_summary_and_confirm() {
         for pkg in "${packages_to_remove[@]}"; do echo "    - $pkg"; done
         items_found=true
     fi
-    if [ "$asdf_installed" = true ]; then echo "  - asdf (Version Manager) e todas as ferramentas instaladas por ele"; items_found=true; fi
+    if [ "$asdf_installed" = true ]; then
+        echo "  - asdf (Version Manager) e todas as ferramentas instaladas por ele"
+        items_found=true
+    fi
     if [ ${#scripts_to_remove[@]} -gt 0 ]; then
         echo "  - Scripts de Ajuda:"
         for script in "${scripts_to_remove[@]}"; do echo "    - $script"; done
         items_found=true
     fi
-    if [ "$mailpit_installed" = true ]; then echo "  - Aplicação Mailpit e serviço"; items_found=true; fi
+    if [ "$mailpit_installed" = true ]; then
+        echo "  - Aplicação Mailpit e serviço"
+        items_found=true
+    fi
     if [ ${#nginx_files_to_remove[@]} -gt 0 ]; then
         echo "  - Ficheiros do Nginx:"
         for file in "${nginx_files_to_remove[@]}"; do echo "    - $file"; done
@@ -349,8 +355,14 @@ show_summary_and_confirm() {
         for entry in "${hosts_entries_to_remove[@]}"; do echo "    - $entry"; done
         items_found=true
     fi
-    if [ "$cronjob_exists" = true ]; then echo "  - Agendamento de Backup (cronjob)"; items_found=true; fi
-    if [ "$shell_config_exists" = true ]; then echo "  - Configuração do PATH e asdf no seu shell (.bashrc/.zshrc)"; items_found=true; fi
+    if [ "$cronjob_exists" = true ]; then
+        echo "  - Agendamento de Backup (cronjob)"
+        items_found=true
+    fi
+    if [ "$shell_config_exists" = true ]; then
+        echo "  - Configuração do PATH e asdf no seu shell (.bashrc/.zshrc)"
+        items_found=true
+    fi
     if [ ${#config_files_to_remove[@]} -gt 0 ]; then
         echo "  - Ficheiros de Configuração:"
         for item in "${config_files_to_remove[@]}"; do echo "    - $item"; done
@@ -395,7 +407,7 @@ remove_cronjob() {
         info "Removendo agendamento de backup do cron..."
         local tmp_cron
         tmp_cron="$(mktemp)"
-        if crontab -l -u "$USER_NAME" > "$tmp_cron" 2>/dev/null; then
+        if crontab -l -u "$USER_NAME" >"$tmp_cron" 2>/dev/null; then
             sed -i '/db-backup/d' "$tmp_cron"
             if [ -s "$tmp_cron" ]; then
                 crontab -u "$USER_NAME" "$tmp_cron"
@@ -486,8 +498,8 @@ remove_packages() {
 # Remove repositórios de software
 remove_repositories() {
     info "Removendo repositórios PPA..."
-    if compgen -G "/etc/apt/sources.list.d/ondrej-ubuntu-php-*.list" > /dev/null || compgen -G "/etc/apt/sources.list.d/ondrej-ubuntu-php-*.sources" > /dev/null; then
-        add-apt-repository --remove -y ppa:ondrej/php > /dev/null 2>&1 || true
+    if compgen -G "/etc/apt/sources.list.d/ondrej-ubuntu-php-*.list" >/dev/null || compgen -G "/etc/apt/sources.list.d/ondrej-ubuntu-php-*.sources" >/dev/null; then
+        add-apt-repository --remove -y ppa:ondrej/php >/dev/null 2>&1 || true
     fi
     if [ -f /etc/apt/sources.list.d/pgadmin4.list ]; then
         rm -f /etc/apt/sources.list.d/pgadmin4.list
@@ -514,8 +526,7 @@ remove_data_dirs() {
                     for entry_path in "$PROJECTS_DIR"/*; do
                         entry_name="$(basename "$entry_path")"
                         case "$entry_name" in
-                            _dashboard|Backups)
-                                ;;
+                            _dashboard | Backups) ;;
                             *)
                                 unexpected_entries+=("$entry_name")
                                 ;;
@@ -567,5 +578,3 @@ main() {
 
 # --- Ponto de Entrada ---
 main "$@"
-
-

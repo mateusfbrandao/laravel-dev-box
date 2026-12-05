@@ -1,0 +1,28 @@
+#!/bin/bash
+set -euo pipefail
+
+USER_NAME=$(whoami)
+USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+PATHS_CONFIG_FILE="$USER_HOME/.config/devbox/paths.conf"
+PROJECTS_LIST_FILE="$USER_HOME/.config/devbox/projects.list"
+
+if [ ! -f "$PROJECTS_LIST_FILE" ]; then
+    echo "Nenhum projeto registrado."
+    exit 0
+fi
+
+if [ -f "$PATHS_CONFIG_FILE" ]; then
+    # shellcheck source=/dev/null
+    source "$PATHS_CONFIG_FILE"
+else
+    PROJECTS_DIR="$USER_HOME/Projetos"
+fi
+
+echo "📁 Projetos Laravel em '$PROJECTS_DIR':"
+while read -r project_name; do
+    PROJECT_DIR="$PROJECTS_DIR/$project_name"
+    if [ -d "$PROJECT_DIR" ] && [ -f "${PROJECT_DIR}/artisan" ]; then
+        DOMAIN_SLUG=$(echo "$project_name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g')
+        echo "✅ $project_name → https://${DOMAIN_SLUG}.test"
+    fi
+done <"$PROJECTS_LIST_FILE"

@@ -1,0 +1,39 @@
+#!/bin/bash
+set -euo pipefail
+
+USER_NAME=$(whoami)
+USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+DB_CONFIG_FILE="$USER_HOME/.config/devbox/db.conf"
+PATHS_CONFIG_FILE="$USER_HOME/.config/devbox/paths.conf"
+
+if [ ! -f "$DB_CONFIG_FILE" ] || [ ! -f "$PATHS_CONFIG_FILE" ]; then
+    echo "❌ Ficheiros de configuração não encontrados em $USER_HOME/.config/devbox." >&2
+    exit 1
+fi
+
+# shellcheck source=/dev/null
+source "$DB_CONFIG_FILE"
+# shellcheck source=/dev/null
+source "$PATHS_CONFIG_FILE"
+
+BACKUP_DIR="${BACKUP_DIR:-$PROJECTS_DIR/Backups}"
+DATE=$(date +"%Y-%m-%d_%H-%M")
+mkdir -p "$BACKUP_DIR"
+
+if [ "$DB_CONNECTION" = "pgsql" ]; then
+    export PGPASSWORD="$DB_PASSWORD"
+    databases=$(psql -U postgres -l -t | cut -d'|' -f1 | sed -e 's/ //g' -e '/^$/d' | grep -Ev 'template[01]|postgres' || true)
+    for db in $databases; do
+        pg_dump -U postgres "$db" | gzip >"$BACKUP_DIR/${db}_$DATE.sql.gz"
+    done
+    unset PGPASSWORD
+else
+    export MYSQL_PWD="$DB_PASSWORD"
+    databases=$(mysql -u root -e "SHOW DATABASES;" | grep -Ev "(Database|information_schema|performance_schema|mysql|sys)" || true)
+    for db in $databases; do
+        mysqldump -u root "$db" | gzip >"$BACKUP_DIR/${db}_$DATE.sql.gz"
+    done
+    unset MYSQL_PWD
+fi
+
+find "$BACKUP_DIR" -name "*.sql.gz" -mtime +7 -delete

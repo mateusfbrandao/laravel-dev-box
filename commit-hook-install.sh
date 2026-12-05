@@ -2,6 +2,7 @@
 
 # --- Início do Script de Validação ---
 # Este conteúdo será escrito no arquivo .git/hooks/commit-msg
+# shellcheck disable=SC2016
 COMMIT_MSG_VALIDATION_SCRIPT='#!/bin/bash
 
 # Regex para validar a mensagem de commit de acordo com os tipos especificados.
@@ -72,7 +73,7 @@ main() {
     mkdir -p "$HOOK_DIR"
 
     # Cria ou substitui o arquivo do hook com o script de validação
-    echo "$COMMIT_MSG_VALIDATION_SCRIPT" > "$HOOK_FILE"
+    echo "$COMMIT_MSG_VALIDATION_SCRIPT" >"$HOOK_FILE"
 
     # Dá permissão de execução ao arquivo do hook
     chmod +x "$HOOK_FILE"
@@ -83,5 +84,3 @@ main() {
 
 # Executa a função principal, passando todos os argumentos do script para ela
 main "$@"
-
-
