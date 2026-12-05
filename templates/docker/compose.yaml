@@ -1,0 +1,90 @@
+services:
+  app:
+    build:
+      context: .docker/php
+      dockerfile: Dockerfile
+      args:
+        PHP_VERSION: ${DEVBOX_PHP_VERSION:-8.4}
+        USER_ID: ${DEVBOX_UID:-1000}
+        GROUP_ID: ${DEVBOX_GID:-1000}
+    working_dir: /var/www/html
+    volumes:
+      - .:/var/www/html
+    networks:
+      - laravel
+
+  web:
+    image: nginx:alpine
+    ports:
+      - "${DEVBOX_HTTP_PORT:-8080}:80"
+    volumes:
+      - .:/var/www/html:ro
+      - ./.docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - app
+    networks:
+      - laravel
+
+  mariadb:
+    image: mariadb:11
+    profiles: ["mariadb"]
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_PASSWORD:-root}
+      MARIADB_DATABASE: ${DB_DATABASE:-laravel}
+    ports:
+      - "${DEVBOX_DB_PORT:-3306}:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+    networks:
+      - laravel
+
+  mysql:
+    image: mysql:8.4
+    profiles: ["mysql"]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-root}
+      MYSQL_DATABASE: ${DB_DATABASE:-laravel}
+    ports:
+      - "${DEVBOX_DB_PORT:-3306}:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+    networks:
+      - laravel
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_USER: ${DB_USERNAME:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-root}
+      POSTGRES_DB: ${DB_DATABASE:-laravel}
+    ports:
+      - "${DEVBOX_DB_PORT:-5432}:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    networks:
+      - laravel
+
+  redis:
+    image: redis:alpine
+    profiles: ["redis"]
+    ports:
+      - "${DEVBOX_REDIS_PORT:-6379}:6379"
+    networks:
+      - laravel
+
+  mailpit:
+    image: axllent/mailpit
+    profiles: ["mailpit"]
+    ports:
+      - "${DEVBOX_MAILPIT_PORT:-8025}:8025"
+      - "1025:1025"
+    networks:
+      - laravel
+
+networks:
+  laravel:
+    driver: bridge
+
+volumes:
+  db_data:

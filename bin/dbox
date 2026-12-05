@@ -1,0 +1,180 @@
+#!/bin/bash
+set -euo pipefail
+
+set_env_value() {
+    local env_file="$1"
+    local key="$2"
+    local value="$3"
+    local escaped
+    escaped=$(printf '%s' "$value" | sed 's/[\/&]/\\&/g')
+    if grep -Eq "^[#[:space:]]*${key}=" "$env_file"; then
+        sed -i "s|^[#[:space:]]*${key}=.*|${key}=${escaped}|g" "$env_file"
+    else
+        echo "${key}=${value}" >>"$env_file"
+    fi
+}
+
+cmd_new() {
+    local project_name="${1:-}"
+    local http_port_arg="${2:-}"
+    if [ -z "$project_name" ]; then
+        echo "❌ Uso: dbox new <nome-do-projeto> [porta-http]"
+        exit 1
+    fi
+
+    local user_name user_home docker_conf_file templates_dir projects_dir http_port project_dir profiles db_name laravel_db_conn laravel_db_host laravel_db_port laravel_db_user
+    user_name=$(whoami)
+    user_home=$(getent passwd "$user_name" | cut -d: -f6)
+    docker_conf_file="$user_home/.config/devbox/docker.conf"
+    templates_dir="$user_home/.config/devbox/docker-templates"
+
+    if [ ! -f "$docker_conf_file" ] || [ ! -d "$templates_dir" ]; then
+        echo "❌ Configuração Docker do Dev Box não encontrada. Execute ./devbox-docker-install.sh primeiro." >&2
+        exit 1
+    fi
+
+    # shellcheck source=/dev/null
+    source "$docker_conf_file"
+
+    projects_dir="${PROJECTS_DIR:-$user_home/Projetos}"
+    http_port="${http_port_arg:-${DEVBOX_HTTP_PORT:-8080}}"
+    project_dir="$projects_dir/$project_name"
+
+    if [ -d "$project_dir" ]; then
+        echo "❌ O projeto '$project_name' já existe em $project_dir."
+        exit 1
+    fi
+
+    echo "🚀 Criando projeto Laravel containerizado '$project_name'..."
+    mkdir -p "$project_dir/.docker/php" "$project_dir/.docker/nginx"
+
+    cp "$templates_dir/Dockerfile" "$project_dir/.docker/php/Dockerfile"
+    cp "$templates_dir/Dockerfile.prod" "$project_dir/.docker/php/Dockerfile.prod"
+    cp "$templates_dir/nginx/default.conf" "$project_dir/.docker/nginx/default.conf"
+    cp "$templates_dir/nginx/prod.conf" "$project_dir/.docker/nginx/prod.conf"
+    cp "$templates_dir/compose.yaml" "$project_dir/compose.yaml"
+    cp "$templates_dir/compose.prod.yaml" "$project_dir/compose.prod.yaml"
+
+    cd "$project_dir"
+
+    profiles="${DB_PROFILE}"
+    if [ "${ENABLE_REDIS:-false}" = "true" ]; then
+        profiles="${profiles},redis"
+    fi
+    if [ "${ENABLE_MAILPIT:-false}" = "true" ]; then
+        profiles="${profiles},mailpit"
+    fi
+
+    cat >"$project_dir/.env" <<EOF
+DEVBOX_PHP_VERSION=${PHP_VERSION}
+DEVBOX_UID=$(id -u)
+DEVBOX_GID=$(id -g)
+DEVBOX_HTTP_PORT=${http_port}
+COMPOSE_PROFILES=${profiles}
+EOF
+
+    echo "🐳 Construindo container PHP ${PHP_VERSION}..."
+    docker compose build app
+
+    echo "📦 Instalando Laravel via Composer dentro do container..."
+    docker compose run --rm --no-deps app sh -c 'composer create-project laravel/laravel /tmp/laravel-src --no-interaction && cp -a /tmp/laravel-src/. /var/www/html/ && rm -rf /tmp/laravel-src'
+
+    db_name="${project_name//[^a-zA-Z0-9_]/}"
+    if [ "$DB_PROFILE" = "postgres" ]; then
+        laravel_db_conn="pgsql"
+        laravel_db_host="postgres"
+        laravel_db_port="5432"
+        laravel_db_user="postgres"
+    else
+        laravel_db_conn="mysql"
+        laravel_db_host="$DB_PROFILE"
+        laravel_db_port="3306"
+        laravel_db_user="root"
+    fi
+
+    set_env_value "$project_dir/.env" "APP_URL" "http://localhost:${http_port}"
+    set_env_value "$project_dir/.env" "DB_CONNECTION" "$laravel_db_conn"
+    set_env_value "$project_dir/.env" "DB_HOST" "$laravel_db_host"
+    set_env_value "$project_dir/.env" "DB_PORT" "$laravel_db_port"
+    set_env_value "$project_dir/.env" "DB_DATABASE" "$db_name"
+    set_env_value "$project_dir/.env" "DB_USERNAME" "$laravel_db_user"
+    set_env_value "$project_dir/.env" "DB_PASSWORD" "\"$DB_PASSWORD\""
+
+    if [ "${ENABLE_REDIS:-false}" = "true" ]; then
+        set_env_value "$project_dir/.env" "REDIS_HOST" "redis"
+    fi
+    if [ "${ENABLE_MAILPIT:-false}" = "true" ]; then
+        set_env_value "$project_dir/.env" "MAIL_MAILER" "smtp"
+        set_env_value "$project_dir/.env" "MAIL_HOST" "mailpit"
+        set_env_value "$project_dir/.env" "MAIL_PORT" "1025"
+    fi
+
+    echo "▶️  Subindo containers..."
+    docker compose up -d
+    docker compose exec -T app php artisan key:generate --quiet
+
+    echo ""
+    echo "✅ Projeto '$project_name' pronto em container!"
+    echo "   URL.....: http://localhost:${http_port}"
+    if [ "${ENABLE_MAILPIT:-false}" = "true" ]; then
+        echo "   Mailpit.: http://localhost:8025"
+    fi
+    echo ""
+    echo "   Comandos úteis dentro de '$project_dir':"
+    echo "   - dbox artisan migrate"
+    echo "   - dbox composer require ..."
+    echo "   - dbox npm run dev"
+    echo "   - dbox down"
+}
+
+show_usage() {
+    cat <<'EOF'
+Uso: dbox <comando> [argumentos]
+
+Comandos:
+  new <nome> [porta]  Cria um novo projeto Laravel em container
+  up                  Sobe os containers em segundo plano
+  down                Para e remove os containers do projeto
+  ps                  Lista o status dos containers
+  logs [serviço]      Exibe os logs (ou de um serviço específico)
+  build               Reconstrui a imagem PHP do projeto
+  artisan <args>      Executa php artisan dentro do container app
+  composer <args>     Executa composer dentro do container app
+  npm <args>          Executa npm dentro do container app
+  shell               Abre um bash interativo dentro do container app
+EOF
+}
+
+CMD="${1:-}"
+if [ -z "$CMD" ] || [ "$CMD" = "--help" ] || [ "$CMD" = "-h" ]; then
+    show_usage
+    [ -n "$CMD" ] && exit 0 || exit 1
+fi
+
+shift
+if [ "$CMD" = "new" ]; then
+    cmd_new "$@"
+    exit 0
+fi
+
+if [ ! -f "compose.yaml" ] && [ ! -f "docker-compose.yml" ]; then
+    echo "❌ Nenhum compose.yaml encontrado no diretório atual." >&2
+    exit 1
+fi
+
+case "$CMD" in
+    up) docker compose up -d "$@" ;;
+    down) docker compose down "$@" ;;
+    ps) docker compose ps "$@" ;;
+    logs) docker compose logs -f "$@" ;;
+    build) docker compose build "$@" ;;
+    artisan) docker compose exec app php artisan "$@" ;;
+    composer) docker compose exec app composer "$@" ;;
+    npm) docker compose exec app npm "$@" ;;
+    shell) docker compose exec app bash ;;
+    *)
+        echo "❌ Comando desconhecido: $CMD" >&2
+        show_usage >&2
+        exit 1
+        ;;
+esac

@@ -1,6 +1,14 @@
 # Laravel Dev Box para Ubuntu
 
-Este projeto contém um conjunto de scripts para automatizar a criação, gerenciamento e destruição de um ambiente de desenvolvimento completo para projetos Laravel em sistemas operacionais baseados em Ubuntu.
+Este projeto contém um conjunto de scripts para automatizar a criação, gerenciamento e destruição de um ambiente de desenvolvimento completo para projetos Laravel em sistemas operacionais baseados em Ubuntu — com opção de **instalação nativa** (`devbox-laravel-install.sh`) ou **em containers Docker** (`devbox-docker-install.sh`).
+
+## Estrutura do Projeto
+
+- `devbox-laravel-install.sh` / `devbox-laravel-uninstall.sh`: Instalador e desinstalador do ambiente nativo no Ubuntu.
+- `devbox-docker-install.sh`: Instalador do fluxo containerizado (`Docker` + `Docker Compose`).
+- `lib/common.sh`: Funções utilitárias compartilhadas (logs e `/etc/hosts`).
+- `bin/`: Scripts CLI instalados em `~/.local/bin` (`laravel-new`, `laravel-import`, `laravel-remove`, `laravel-list`, `laravel-php-switch`, `db-backup` e `dbox`).
+- `templates/`: Templates do dashboard (`templates/dashboard/`) e da stack Docker de desenvolvimento e produção (`templates/docker/`).
 
 ## Contribuição
 
@@ -172,9 +180,84 @@ Essas flags são úteis quando você está em uma subpasta (ex: `~/projeto/src`)
   - ignora o diretório atual;
   - procura apenas nos diretórios acima.
 
-## URLs Padrão
+## URLs Padrão (Ambiente Nativo)
 
 - **Dashboard de Projetos:** [https://projetos.test](https://projetos.test)
 - **phpMyAdmin:** [http://pma.test](http://pma.test)
 - **pgAdmin4:** `http://<seu-ip-local>/pgadmin4`
 - **Mailpit (E-mails):** [http://localhost:8025](http://localhost:8025)
+
+---
+
+## Ambiente em Container (Docker / Docker Compose)
+
+Como alternativa à instalação nativa de pacotes no sistema, o `devbox-docker-install.sh` configura templates e o comando `dbox` para criar e gerenciar projetos Laravel isolados em containers.
+
+### Requisitos (Docker)
+
+- **Docker Engine** e plugin **`docker compose`** instalados.
+
+### Instalação (`devbox-docker-install.sh`)
+
+```bash
+chmod +x devbox-docker-install.sh
+./devbox-docker-install.sh
+```
+
+**Modo Não Interativo:**
+
+```bash
+./devbox-docker-install.sh -y --php=8.4 --db=mariadb --redis --mailpit
+```
+
+**Argumentos disponíveis:**
+
+| Argumento                | Descrição                                                                 |
+| ------------------------ | ------------------------------------------------------------------------- |
+| `-y`, `--yes`            | Executa sem pedir confirmação.                                            |
+| `--php=<versão>`         | Versão do PHP no container (ex: `8.4`, `8.3`) [Padrão: `8.4`].            |
+| `--db=<nome>`            | Banco de dados (`mariadb`, `mysql`, `postgres`) [Padrão: `mariadb`].      |
+| `--password=<senha>`     | Senha padrão do banco [Padrão: `root`].                                   |
+| `--projects-dir=<path>`  | Diretório padrão dos projetos [Padrão: `~/Projetos`].                     |
+| `--port=<porta>`         | Porta HTTP padrão [Padrão: `8080`].                                       |
+| `--redis`                | Habilita o container Redis por padrão.                                    |
+| `--mailpit`              | Habilita o container Mailpit por padrão.                                  |
+| `--help`                 | Mostra a mensagem de ajuda.                                               |
+
+### Gerenciamento com `dbox`
+
+Após a instalação (reinicie o terminal ou execute `source ~/.bashrc`), utilize o comando `dbox`:
+
+```bash
+# Cria um novo projeto Laravel containerizado (porta opcional)
+dbox new meu-app
+
+# Dentro da pasta do projeto:
+cd ~/Projetos/meu-app
+dbox up                 # Sobe os containers
+dbox down               # Para e remove os containers
+dbox ps                 # Lista status dos containers
+dbox logs [serviço]     # Exibe logs
+dbox build              # Reconstroi a imagem PHP
+dbox artisan migrate    # Executa php artisan no container app
+dbox composer require   # Executa composer no container app
+dbox npm run dev        # Executa npm no container app
+dbox shell              # Abre bash interativo no container app
+```
+
+Os containers de banco (`mariadb`, `mysql`, `postgres`), `redis` e `mailpit` utilizam **`profiles`** do Docker Compose via `COMPOSE_PROFILES` no `.env`, subindo apenas os serviços configurados para o projeto.
+
+### Produção com Docker (`Dockerfile.prod` e `compose.prod.yaml`)
+
+Cada projeto criado com `dbox new` também recebe os arquivos de produção:
+
+- **`.docker/php/Dockerfile.prod`:** *multi-stage build* (compila assets com Node, instala dependências Composer `--no-dev`, habilita OPcache e gera imagens separadas `app` e `web` sem Node.js na imagem final).
+- **`compose.prod.yaml`:** remove bind-mount de código, persiste apenas `db_data` e `storage_data`, não expõe portas de banco/Redis no host e habilita **HTTPS na porta `443`** direto no container `web` (`.docker/nginx/prod.conf`).
+
+Para subir em produção, defina `SSL_CERT_DIR` no `.env` apontando para a pasta que contém `fullchain.pem` e `privkey.pem` (ex.: `/etc/letsencrypt/live/seudominio.com` ou `./.docker/ssl`):
+
+```bash
+docker compose -f compose.prod.yaml up -d --build
+docker compose -f compose.prod.yaml exec app php artisan migrate --force
+docker compose -f compose.prod.yaml exec app php artisan optimize
+```
